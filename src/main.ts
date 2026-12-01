@@ -1,13 +1,19 @@
-// src/main.js
-import { Notice, Plugin, debounce } from "obsidian";
+// src/main.ts
+import { App, Notice, Plugin, PluginManifest, debounce } from "obsidian";
 import {
   DEFAULT_SETTINGS,
   DEFAULT_WALLPAPER_STYLE,
   createWallpaperSlot,
-} from "./constants.js";
-import { getBasename, recordHistory, resolveSlotResourceUrl } from "./mediaUtils.js";
-import { intervalToMs, resolveActiveWallpaperSlot } from "./scheduler.js";
-import { BetterBackgroundSettingTab } from "./settingsTab.js";
+} from "./constants";
+import { getBasename, recordHistory, resolveSlotResourceUrl } from "./mediaUtils";
+import { intervalToMs, resolveActiveWallpaperSlot } from "./scheduler";
+import { BetterBackgroundSettingTab } from "./settingsTab";
+import type {
+  BetterBackgroundSettings,
+  ReadabilityMode,
+  StepMode,
+  WallpaperSlot,
+} from "./types";
 import {
   applyBodyClassesAndDynamicCss,
   applyMediaGeometry,
@@ -15,36 +21,47 @@ import {
   computeEffectiveStyle,
   mountOrCrossfadeMedia,
   updateContainerStyles,
-} from "./wallpaperDom.js";
+} from "./wallpaperDom";
+
+interface WindowListeners {
+  onResize: () => void;
+  onVisibilityChange: () => void;
+}
 
 export default class BetterLiveBackgroundPlugin extends Plugin {
-  constructor(app, manifest) {
+  settings: BetterBackgroundSettings;
+  windows: Set<Window>;
+  scheduleTimerId: number | null;
+  ribbonIconEl: HTMLElement | null;
+  windowListeners: Map<Window, WindowListeners>;
+  debouncedSave: () => void;
+
+  constructor(app: App, manifest: PluginManifest) {
     super(app, manifest);
     this.settings = structuredClone(DEFAULT_SETTINGS);
-    this.windows = new Set();
+    this.windows = new Set<Window>();
     this.scheduleTimerId = null;
     this.ribbonIconEl = null;
-    this.windowListeners = new Map();
+    this.windowListeners = new Map<Window, WindowListeners>();
 
-    this.debouncedSave = debounce(async () => {
-      await this.saveSettings();
+    this.debouncedSave = debounce(() => {
+      void this.saveSettings();
     }, 300);
   }
 
-  async onload() {
+  async onload(): Promise<void> {
     await this.loadSettings();
 
     this.addSettingTab(new BetterBackgroundSettingTab(this.app, this));
     this.syncRibbonIcon();
     this.registerCommands();
 
-    // Wait until layout is ready so .app-container and vault files are indexed
-    this.app.workspace.onLayoutReady(async () => {
+    this.app.workspace.onLayoutReady(() => {
       this.collectOpenWindows();
       for (const win of this.windows) {
         this.attachWindowListeners(win);
       }
-      await this.refreshAllWindows("current");
+      void this.refreshAllWindows("current");
       this.restartScheduleTimer();
     });
 
@@ -53,7 +70,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
         if (!win) return;
         this.windows.add(win);
         this.attachWindowListeners(win);
-        this.refreshWindow(win, this.settings.currentWallpaper);
+        void this.refreshWindow(win, this.settings.currentWallpaper);
       })
     );
 
@@ -79,17 +96,17 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
           this.settings.scheduleMode === "auto-rotate" &&
           this.settings.autoRotate.changeOnNoteOpen
         ) {
-          this.stepWallpaper("next");
+          void this.stepWallpaper("next");
         }
       })
     );
   }
 
-  onunload() {
+  onunload(): void {
     this.stopScheduleTimer();
     for (const win of this.windows) {
       this.detachWindowListeners(win);
-      cleanupWindowDom(win.document, this.settings);
+      cleanupWindowDom(win.document);
     }
     this.windows.clear();
     if (this.ribbonIconEl) {
@@ -98,7 +115,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     }
   }
 
-  collectOpenWindows() {
+  collectOpenWindows(): void {
     this.windows.add(window);
     this.app.workspace.iterateAllLeaves((leaf) => {
       const win = leaf.view?.containerEl?.ownerDocument?.defaultView;
@@ -106,22 +123,24 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     });
   }
 
-  attachWindowListeners(win) {
+  attachWindowListeners(win: Window): void {
     if (this.windowListeners.has(win)) return;
 
-    const onResize = () => {
+    const onResize = (): void => {
       const container = win.document.getElementById("better-bg-container");
-      const media = container?.querySelector(".better-bg-media:last-of-type");
+      const media = container?.querySelector<HTMLImageElement | HTMLVideoElement>(
+        ".better-bg-media:last-of-type"
+      );
       if (container && media) {
         const style = computeEffectiveStyle(this.settings.currentWallpaper, this.settings);
         applyMediaGeometry(media, container, style);
       }
     };
 
-    const onVisibilityChange = () => {
+    const onVisibilityChange = (): void => {
       if (!this.settings.pauseVideoWhenHidden) return;
       const container = win.document.getElementById("better-bg-container");
-      const video = container?.querySelector("video.better-bg-media");
+      const video = container?.querySelector<HTMLVideoElement>("video.better-bg-media");
       if (!video) return;
       if (win.document.hidden) {
         video.pause();
@@ -135,7 +154,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.windowListeners.set(win, { onResize, onVisibilityChange });
   }
 
-  detachWindowListeners(win) {
+  detachWindowListeners(win: Window): void {
     const handlers = this.windowListeners.get(win);
     if (!handlers) return;
     win.removeEventListener("resize", handlers.onResize);
@@ -143,16 +162,17 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.windowListeners.delete(win);
   }
 
-  syncRibbonIcon() {
+  syncRibbonIcon(): void {
     const shouldShow = this.settings.showRibbonIcon ?? true;
     if (shouldShow && !this.ribbonIconEl) {
       this.ribbonIconEl = this.addRibbonIcon(
         "image",
         "Better Live Background: Next wallpaper",
-        async () => {
-          await this.stepWallpaper("next");
-          const name = getBasename(this.settings.currentWallpaper?.path);
-          if (name) new Notice(`Wallpaper: ${name}`);
+        () => {
+          void this.stepWallpaper("next").then(() => {
+            const name = getBasename(this.settings.currentWallpaper?.path);
+            if (name) new Notice(`Wallpaper: ${name}`);
+          });
         }
       );
     } else if (!shouldShow && this.ribbonIconEl) {
@@ -161,38 +181,37 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     }
   }
 
-  registerCommands() {
+  registerCommands(): void {
     this.addCommand({
       id: "next-wallpaper",
       name: "Next wallpaper",
-      callback: async () => {
-        await this.stepWallpaper("next");
+      callback: () => {
+        void this.stepWallpaper("next");
       },
     });
 
     this.addCommand({
       id: "previous-wallpaper",
       name: "Previous wallpaper",
-      callback: async () => {
-        await this.stepWallpaper("prev");
+      callback: () => {
+        void this.stepWallpaper("prev");
       },
     });
 
     this.addCommand({
       id: "random-wallpaper",
       name: "Random wallpaper now",
-      callback: async () => {
-        await this.stepWallpaper("random");
+      callback: () => {
+        void this.stepWallpaper("random");
       },
     });
 
     this.addCommand({
       id: "toggle-wallpaper",
       name: "Toggle wallpaper visibility",
-      callback: async () => {
+      callback: () => {
         this.settings.enabled = !this.settings.enabled;
-        await this.saveSettings();
-        await this.refreshAllWindows("current");
+        void this.saveSettings().then(() => this.refreshAllWindows("current"));
         new Notice(this.settings.enabled ? "Wallpaper enabled" : "Wallpaper hidden");
       },
     });
@@ -200,23 +219,23 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.addCommand({
       id: "cycle-readability-mode",
       name: "Cycle readability mode (Text halo / Glass card / Soft tint / Transparent)",
-      callback: async () => {
-        const order = ["text-halo", "glass-card", "soft-tint", "none"];
+      callback: () => {
+        const order: ReadabilityMode[] = ["text-halo", "glass-card", "soft-tint", "none"];
         const idx = order.indexOf(this.settings.readabilityMode);
-        this.settings.readabilityMode = order[(idx + 1) % order.length];
-        await this.saveSettings();
-        await this.refreshStylesOnly();
+        this.settings.readabilityMode = order[(idx + 1) % order.length] ?? "text-halo";
+        void this.saveSettings();
+        this.refreshStylesOnly();
         new Notice(`Readability mode: ${this.settings.readabilityMode}`);
       },
     });
   }
 
-  async stepWallpaper(stepMode = "next") {
+  async stepWallpaper(stepMode: StepMode = "next"): Promise<void> {
     await this.refreshAllWindows(stepMode);
     await this.saveSettings();
   }
 
-  async applySpecificSlot(slot) {
+  async applySpecificSlot(slot: WallpaperSlot): Promise<void> {
     this.settings.currentWallpaper = { ...slot };
     this.settings.history = recordHistory(this.settings.history, slot);
     for (const win of this.windows) {
@@ -224,7 +243,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     }
   }
 
-  async refreshAllWindows(stepMode = "current") {
+  async refreshAllWindows(stepMode: StepMode = "current"): Promise<void> {
     this.collectOpenWindows();
     const activeSlot = await resolveActiveWallpaperSlot(this, stepMode);
     if (activeSlot) {
@@ -241,9 +260,9 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     );
   }
 
-  async refreshWindow(win, slot) {
+  async refreshWindow(win: Window, slot: WallpaperSlot | null | undefined): Promise<void> {
     const doc = win.document;
-    const effectiveStyle = computeEffectiveStyle(slot || {}, this.settings);
+    const effectiveStyle = computeEffectiveStyle(slot, this.settings);
 
     if (!this.settings.enabled || !slot || !slot.path) {
       await mountOrCrossfadeMedia(doc, null, "image", this.settings, effectiveStyle);
@@ -260,10 +279,10 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     );
   }
 
-  async refreshStylesOnly() {
+  refreshStylesOnly(): void {
     this.collectOpenWindows();
     const effectiveStyle = computeEffectiveStyle(
-      this.settings.currentWallpaper || {},
+      this.settings.currentWallpaper,
       this.settings
     );
 
@@ -273,9 +292,11 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
       const container = doc.getElementById("better-bg-container");
       if (container) {
         updateContainerStyles(container, this.settings, effectiveStyle);
-        const media = container.querySelector(".better-bg-media:last-of-type");
+        const media = container.querySelector<HTMLImageElement | HTMLVideoElement>(
+          ".better-bg-media:last-of-type"
+        );
         if (media) {
-          if (media.tagName === "VIDEO") {
+          if (media instanceof HTMLVideoElement) {
             media.playbackRate = effectiveStyle.playbackSpeed ?? 1;
           }
           applyMediaGeometry(media, container, effectiveStyle);
@@ -284,7 +305,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     }
   }
 
-  restartScheduleTimer() {
+  restartScheduleTimer(): void {
     this.stopScheduleTimer();
     const mode = this.settings.scheduleMode;
     if (mode === "static") return;
@@ -295,40 +316,43 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
         : this.settings.dayNight.intervalCheckTime || "00:10";
 
     const ms = intervalToMs(intervalStr, 30);
-    this.scheduleTimerId = window.setInterval(async () => {
+    this.scheduleTimerId = window.setInterval(() => {
       if (!this.settings.enabled || this.settings.previewSlot !== "off") return;
-      const step = mode === "auto-rotate" ? "next" : "current";
-      await this.refreshAllWindows(step);
-      this.debouncedSave();
+      const step: StepMode = mode === "auto-rotate" ? "next" : "current";
+      void this.refreshAllWindows(step).then(() => {
+        this.debouncedSave();
+      });
     }, ms);
   }
 
-  stopScheduleTimer() {
+  stopScheduleTimer(): void {
     if (this.scheduleTimerId !== null) {
       window.clearInterval(this.scheduleTimerId);
       this.scheduleTimerId = null;
     }
   }
 
-  async loadSettings() {
-    const raw = (await this.loadData()) || {};
-    const merged = structuredClone(DEFAULT_SETTINGS);
+  async loadSettings(): Promise<void> {
+    const raw = (await this.loadData()) as Partial<BetterBackgroundSettings> | null;
+    const merged: BetterBackgroundSettings = structuredClone(DEFAULT_SETTINGS);
 
-    Object.assign(merged, raw);
-    merged.globalStyle = { ...DEFAULT_WALLPAPER_STYLE, ...(raw.globalStyle || {}) };
-    merged.modalStyle = { ...DEFAULT_SETTINGS.modalStyle, ...(raw.modalStyle || {}) };
-    merged.autoRotate = { ...DEFAULT_SETTINGS.autoRotate, ...(raw.autoRotate || {}) };
-    merged.dayNight = { ...DEFAULT_SETTINGS.dayNight, ...(raw.dayNight || {}) };
-    merged.currentWallpaper = {
-      ...createWallpaperSlot(0),
-      ...(raw.currentWallpaper || {}),
-    };
+    if (raw && typeof raw === "object") {
+      Object.assign(merged, raw);
+      merged.globalStyle = { ...DEFAULT_WALLPAPER_STYLE, ...(raw.globalStyle ?? {}) };
+      merged.modalStyle = { ...DEFAULT_SETTINGS.modalStyle, ...(raw.modalStyle ?? {}) };
+      merged.autoRotate = { ...DEFAULT_SETTINGS.autoRotate, ...(raw.autoRotate ?? {}) };
+      merged.dayNight = { ...DEFAULT_SETTINGS.dayNight, ...(raw.dayNight ?? {}) };
+      merged.currentWallpaper = {
+        ...createWallpaperSlot(0),
+        ...(raw.currentWallpaper ?? {}),
+      };
+    }
 
     if (!Array.isArray(merged.slots) || merged.slots.length < 10) {
       const existing = Array.isArray(merged.slots) ? merged.slots : [];
       merged.slots = Array.from({ length: Math.max(10, existing.length) }, (_, i) => ({
         ...createWallpaperSlot(i),
-        ...(existing[i] || {}),
+        ...(existing[i] ?? {}),
         index: i,
       }));
     }
@@ -346,7 +370,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.settings = merged;
   }
 
-  async saveSettings() {
+  async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
   }
 }

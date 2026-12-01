@@ -31,12 +31,6 @@ Traditional background plugins often render the wallpaper *on top* of your works
 
 ## Building from Source
 
-Using Python 3 (zero external dependencies):
-```bash
-python3 build.py
-```
-
-Or using Node.js + esbuild:
 ```bash
 npm install
 npm run build

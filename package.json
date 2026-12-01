@@ -1,12 +1,11 @@
 {
   "name": "obsidian-better-background",
-  "version": "1.0.2",
-  "description": "Dynamic wallpapers (images, GIFs & videos) rendered cleanly behind Obsidian notes, PDFs, and images.",
+  "version": "1.0.3",
+  "description": "Render dynamic wallpapers (images, GIFs, and videos) cleanly behind Obsidian notes, PDFs, and images.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "node esbuild.config.mjs production",
-    "build:py": "python3 build.py"
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
   },
   "keywords": [
     "obsidian",

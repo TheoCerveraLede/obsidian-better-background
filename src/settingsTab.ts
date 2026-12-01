@@ -1,5 +1,5 @@
-// src/settingsTab.js
-import { Notice, Platform, PluginSettingTab, Setting } from "obsidian";
+// src/settingsTab.ts
+import { App, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
 import {
   DAYS_OF_WEEK,
   DEFAULT_SETTINGS,
@@ -7,7 +7,8 @@ import {
   SCHEDULE_PREVIEW_OPTIONS,
   WALLPAPER_INTERVALS,
   createWallpaperSlot,
-} from "./constants.js";
+} from "./constants";
+import type BetterLiveBackgroundPlugin from "./main";
 import {
   checkSlotExists,
   detectMediaType,
@@ -17,34 +18,62 @@ import {
   pickExternalFolderFiles,
   pickSingleExternalFile,
   recordHistory,
-} from "./mediaUtils.js";
-import { isValidTimeFormat } from "./scheduler.js";
+} from "./mediaUtils";
+import { isValidTimeFormat } from "./scheduler";
+import type {
+  AutoRotateSourceMode,
+  BlendMode,
+  ModalEffect,
+  ObjectFitMode,
+  ReadabilityMode,
+  RenderMode,
+  ScheduleMode,
+  WallpaperStyle,
+} from "./types";
+
+type SettingsTabId = "general" | "schedule" | "readability" | "history";
+
+interface SliderConfig {
+  name: string;
+  desc: string;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+  getValue: () => number;
+  defaultValue: number;
+  onChange: (val: number) => void | Promise<void>;
+}
 
 export class BetterBackgroundSettingTab extends PluginSettingTab {
-  constructor(app, plugin) {
+  plugin: BetterLiveBackgroundPlugin;
+  activeTab: SettingsTabId;
+
+  constructor(app: App, plugin: BetterLiveBackgroundPlugin) {
     super(app, plugin);
     this.plugin = plugin;
-    this.activeTab = "general"; // 'general' | 'schedule' | 'readability' | 'history'
+    this.activeTab = "general";
   }
 
-  getEditableStyleTarget() {
+  getEditableStyleTarget(): WallpaperStyle {
     if (this.plugin.settings.useGlobalStyle) {
       return this.plugin.settings.globalStyle;
     }
     return this.plugin.settings.currentWallpaper;
   }
 
-  addSliderWithReset(containerEl, {
-    name,
-    desc,
-    min,
-    max,
-    step,
-    unit = "",
-    getValue,
-    defaultValue,
-    onChange,
-  }) {
+  addSliderWithReset(containerEl: HTMLElement, config: SliderConfig): Setting {
+    const {
+      name,
+      desc,
+      min,
+      max,
+      step,
+      unit = "",
+      getValue,
+      defaultValue,
+      onChange,
+    } = config;
     const currentVal = getValue();
     const setting = new Setting(containerEl).setName(name).setDesc(desc);
     const badge = setting.controlEl.createSpan({
@@ -76,18 +105,17 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         const val = Number(slider.sliderEl.value);
         if (!Number.isNaN(val)) {
           badge.setText(`${val}${unit}`);
-          onChange(val);
+          void onChange(val);
         }
       });
     });
     return setting;
   }
 
-  display() {
+  display(): void {
     const { containerEl } = this;
     containerEl.empty();
 
-    // Status Banner + Quick Test Controls (safe DOM element creation)
     const banner = containerEl.createDiv({ cls: "better-bg-status-banner" });
     const statusInfo = banner.createDiv();
     const activeName = getBasename(this.plugin.settings.currentWallpaper?.path) || "None";
@@ -103,15 +131,13 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
 
     const quickBtns = banner.createDiv({ cls: "better-bg-quick-btns" });
     const nextBtn = quickBtns.createEl("button", { text: "Next" });
-    nextBtn.onclick = async () => {
-      await this.plugin.stepWallpaper("next");
-      this.display();
+    nextBtn.onclick = () => {
+      void this.plugin.stepWallpaper("next").then(() => this.display());
     };
 
     const randBtn = quickBtns.createEl("button", { text: "Random" });
-    randBtn.onclick = async () => {
-      await this.plugin.stepWallpaper("random");
-      this.display();
+    randBtn.onclick = () => {
+      void this.plugin.stepWallpaper("random").then(() => this.display());
     };
 
     const toggleBtn = quickBtns.createEl("button", {
@@ -120,16 +146,16 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
     if (!this.plugin.settings.enabled) {
       toggleBtn.classList.add("mod-cta");
     }
-    toggleBtn.onclick = async () => {
+    toggleBtn.onclick = () => {
       this.plugin.settings.enabled = !this.plugin.settings.enabled;
-      await this.plugin.saveSettings();
-      await this.plugin.refreshAllWindows("current");
-      this.display();
+      void this.plugin
+        .saveSettings()
+        .then(() => this.plugin.refreshAllWindows("current"))
+        .then(() => this.display());
     };
 
-    // Navigation Tabs
     const nav = containerEl.createDiv({ cls: "better-bg-settings-nav" });
-    const tabs = [
+    const tabs: Array<{ id: SettingsTabId; label: string }> = [
       { id: "general", label: "Appearance & Media" },
       { id: "schedule", label: "Rotation & Schedules" },
       { id: "readability", label: "Readability & Layers" },
@@ -159,14 +185,14 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
     }
   }
 
-  renderGeneralTab(containerEl) {
+  renderGeneralTab(containerEl: HTMLElement): void {
     const { settings } = this.plugin;
     const styleTarget = this.getEditableStyleTarget();
 
     new Setting(containerEl)
       .setName("Layer render mode")
       .setDesc(
-        "\"Behind content\" renders the wallpaper behind your notes, PDFs, and images without washing out text or covering pages."
+        '"Behind content" renders the wallpaper behind your notes, PDFs, and images without washing out text or covering pages.'
       )
       .addDropdown((dd) =>
         dd
@@ -174,7 +200,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           .addOption("overlay", "Overlay (Classic z-index)")
           .setValue(settings.renderMode)
           .onChange(async (val) => {
-            settings.renderMode = val;
+            settings.renderMode = val as RenderMode;
             await this.plugin.saveSettings();
             await this.plugin.refreshAllWindows("current");
             this.display();
@@ -195,14 +221,16 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         .setIcon("folder-open")
         .setCta()
         .onClick(async (evt) => {
-          const doc = evt.currentTarget.ownerDocument;
+          const target = evt.currentTarget as HTMLElement | null;
+          const doc = target?.ownerDocument ?? document;
           const file = await pickSingleExternalFile(doc);
           if (!file) return;
           const imported = await importExternalFileToPlugin(this.plugin, file, "static");
           if (!imported) return;
 
+          const baseSlot = settings.slots[0] ?? createWallpaperSlot(0);
           settings.slots[0] = {
-            ...settings.slots[0],
+            ...baseSlot,
             path: imported.path,
             sourceType: imported.sourceType,
             mediaType: imported.mediaType,
@@ -225,7 +253,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         toggle.setValue(settings.useGlobalStyle).onChange(async (val) => {
           settings.useGlobalStyle = val;
           await this.plugin.saveSettings();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
           this.display();
         })
       );
@@ -239,10 +267,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       unit: "%",
       getValue: () => styleTarget.opacity ?? 18,
       defaultValue: DEFAULT_WALLPAPER_STYLE.opacity,
-      onChange: async (val) => {
+      onChange: (val) => {
         styleTarget.opacity = val;
         this.plugin.debouncedSave();
-        await this.plugin.refreshStylesOnly();
+        this.plugin.refreshStylesOnly();
       },
     });
 
@@ -255,10 +283,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       unit: "px",
       getValue: () => styleTarget.blurRadius ?? 0,
       defaultValue: DEFAULT_WALLPAPER_STYLE.blurRadius,
-      onChange: async (val) => {
+      onChange: (val) => {
         styleTarget.blurRadius = val;
         this.plugin.debouncedSave();
-        await this.plugin.refreshStylesOnly();
+        this.plugin.refreshStylesOnly();
       },
     });
 
@@ -271,10 +299,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       unit: "%",
       getValue: () => styleTarget.brightness ?? 100,
       defaultValue: DEFAULT_WALLPAPER_STYLE.brightness,
-      onChange: async (val) => {
+      onChange: (val) => {
         styleTarget.brightness = val;
         this.plugin.debouncedSave();
-        await this.plugin.refreshStylesOnly();
+        this.plugin.refreshStylesOnly();
       },
     });
 
@@ -287,10 +315,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       unit: "%",
       getValue: () => styleTarget.contrast ?? 100,
       defaultValue: DEFAULT_WALLPAPER_STYLE.contrast,
-      onChange: async (val) => {
+      onChange: (val) => {
         styleTarget.contrast = val;
         this.plugin.debouncedSave();
-        await this.plugin.refreshStylesOnly();
+        this.plugin.refreshStylesOnly();
       },
     });
 
@@ -303,17 +331,17 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       unit: "%",
       getValue: () => styleTarget.saturation ?? 100,
       defaultValue: DEFAULT_WALLPAPER_STYLE.saturation,
-      onChange: async (val) => {
+      onChange: (val) => {
         styleTarget.saturation = val;
         this.plugin.debouncedSave();
-        await this.plugin.refreshStylesOnly();
+        this.plugin.refreshStylesOnly();
       },
     });
 
     new Setting(containerEl)
       .setName("Blend mode")
       .setDesc(
-        "\"Lighten\" or \"Screen\" seamlessly blends pure black backgrounds with Obsidian's dark theme."
+        '"Lighten" or "Screen" seamlessly blends pure black backgrounds with Obsidian\'s dark theme.'
       )
       .addDropdown((dd) =>
         dd
@@ -323,9 +351,9 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           .addOption("soft-light", "Soft Light")
           .setValue(styleTarget.blendMode || "normal")
           .onChange(async (val) => {
-            styleTarget.blendMode = val;
+            styleTarget.blendMode = val as BlendMode;
             await this.plugin.saveSettings();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
           })
       );
 
@@ -336,7 +364,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         toggle.setValue(styleTarget.reposition ?? false).onChange(async (val) => {
           styleTarget.reposition = val;
           await this.plugin.saveSettings();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
           this.display();
         })
       );
@@ -355,7 +383,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
               styleTarget.positionPreset = val;
               styleTarget.positionX = Number.parseInt(val, 10);
               await this.plugin.saveSettings();
-              await this.plugin.refreshStylesOnly();
+              this.plugin.refreshStylesOnly();
               this.display();
             })
         );
@@ -369,10 +397,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "%",
         getValue: () => styleTarget.positionX ?? 50,
         defaultValue: 50,
-        onChange: async (val) => {
+        onChange: (val) => {
           styleTarget.positionX = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
 
@@ -385,10 +413,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "%",
         getValue: () => styleTarget.positionY ?? 50,
         defaultValue: 50,
-        onChange: async (val) => {
+        onChange: (val) => {
           styleTarget.positionY = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
 
@@ -401,10 +429,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "x",
         getValue: () => styleTarget.scale ?? 1,
         defaultValue: 1,
-        onChange: async (val) => {
+        onChange: (val) => {
           styleTarget.scale = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
     } else {
@@ -419,9 +447,9 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
             .addOption("none", "Original size (none)")
             .setValue(styleTarget.objectFit || "cover")
             .onChange(async (val) => {
-              styleTarget.objectFit = val;
+              styleTarget.objectFit = val as ObjectFitMode;
               await this.plugin.saveSettings();
-              await this.plugin.refreshStylesOnly();
+              this.plugin.refreshStylesOnly();
             })
         );
     }
@@ -436,10 +464,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "",
         getValue: () => styleTarget.overlayZIndex ?? 5,
         defaultValue: 5,
-        onChange: async (val) => {
+        onChange: (val) => {
           styleTarget.overlayZIndex = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
     }
@@ -453,10 +481,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       unit: "x",
       getValue: () => styleTarget.playbackSpeed ?? 1,
       defaultValue: 1,
-      onChange: async (val) => {
+      onChange: (val) => {
         styleTarget.playbackSpeed = val;
         this.plugin.debouncedSave();
-        await this.plugin.refreshStylesOnly();
+        this.plugin.refreshStylesOnly();
       },
     });
 
@@ -469,7 +497,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       unit: "ms",
       getValue: () => settings.transitionDurationMs ?? 700,
       defaultValue: DEFAULT_SETTINGS.transitionDurationMs,
-      onChange: async (val) => {
+      onChange: (val) => {
         settings.transitionDurationMs = val;
         this.plugin.debouncedSave();
       },
@@ -509,7 +537,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
             .onChange(async (val) => {
               settings.mobileBackgroundWidth = val.trim() || "100vw";
               await this.plugin.saveSettings();
-              await this.plugin.refreshStylesOnly();
+              this.plugin.refreshStylesOnly();
             })
         )
         .addText((txt) =>
@@ -519,13 +547,13 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
             .onChange(async (val) => {
               settings.mobileBackgroundHeight = val.trim() || "100vh";
               await this.plugin.saveSettings();
-              await this.plugin.refreshStylesOnly();
+              this.plugin.refreshStylesOnly();
             })
         );
     }
   }
 
-  renderScheduleTab(containerEl) {
+  renderScheduleTab(containerEl: HTMLElement): void {
     const { settings } = this.plugin;
 
     new Setting(containerEl)
@@ -539,7 +567,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           .addOption("weekly", "Weekly (Monday to Sunday)")
           .setValue(settings.scheduleMode)
           .onChange(async (val) => {
-            settings.scheduleMode = val;
+            settings.scheduleMode = val as ScheduleMode;
             settings.previewSlot = "off";
             await this.plugin.saveSettings();
             this.plugin.restartScheduleTimer();
@@ -560,7 +588,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
             .addOption("imported-list", "Imported external folder")
             .setValue(settings.autoRotate.sourceMode)
             .onChange(async (val) => {
-              settings.autoRotate.sourceMode = val;
+              settings.autoRotate.sourceMode = val as AutoRotateSourceMode;
               await this.plugin.saveSettings();
               await this.plugin.refreshAllWindows("current");
               this.display();
@@ -577,7 +605,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           text: "Checking folder...",
         });
 
-        const updateCount = async (pathStr) => {
+        const updateCount = async (pathStr: string): Promise<void> => {
           const found = await listVaultFolderMedia(
             this.app,
             pathStr,
@@ -589,7 +617,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
               : "No supported images or videos found at this path."
           );
         };
-        updateCount(settings.autoRotate.vaultFolderPath);
+        void updateCount(settings.autoRotate.vaultFolderPath);
 
         folderSetting.addText((txt) =>
           txt
@@ -630,7 +658,8 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
               .setButtonText("Select folder")
               .setCta()
               .onClick(async (evt) => {
-                const doc = evt.currentTarget.ownerDocument;
+                const target = evt.currentTarget as HTMLElement | null;
+                const doc = target?.ownerDocument ?? document;
                 const files = await pickExternalFolderFiles(doc);
                 if (!files || files.length === 0) return;
                 settings.slots = settings.slots.slice(0, 10);
@@ -660,7 +689,8 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           )
           .addButton((btn) =>
             btn.setButtonText("Add file").onClick(async (evt) => {
-              const doc = evt.currentTarget.ownerDocument;
+              const target = evt.currentTarget as HTMLElement | null;
+              const doc = target?.ownerDocument ?? document;
               const file = await pickSingleExternalFile(doc);
               if (!file) return;
               const imported = await importExternalFileToPlugin(this.plugin, file, "autoRotate");
@@ -784,13 +814,17 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           t
             .setPlaceholder("08:00")
             .setValue(dayDraft)
-            .onChange((v) => (dayDraft = v.trim()))
+            .onChange((v) => {
+              dayDraft = v.trim();
+            })
         )
         .addText((t) =>
           t
             .setPlaceholder("20:00")
             .setValue(nightDraft)
-            .onChange((v) => (nightDraft = v.trim()))
+            .onChange((v) => {
+              nightDraft = v.trim();
+            })
         )
         .addButton((btn) =>
           btn
@@ -832,9 +866,14 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
     }
   }
 
-  renderSlotAssigner(containerEl, slotIndex, title, subfolder) {
-    const slot = this.plugin.settings.slots[slotIndex];
-    const currentDesc = slot?.path ? getBasename(slot.path) : "Not assigned";
+  renderSlotAssigner(
+    containerEl: HTMLElement,
+    slotIndex: number,
+    title: string,
+    subfolder: string
+  ): void {
+    const slot = this.plugin.settings.slots[slotIndex] ?? createWallpaperSlot(slotIndex);
+    const currentDesc = slot.path ? getBasename(slot.path) : "Not assigned";
 
     new Setting(containerEl)
       .setName(title)
@@ -842,7 +881,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       .addText((txt) =>
         txt
           .setPlaceholder("Vault path (e.g. Assets/Backgrounds/wall.png)")
-          .setValue(slot?.sourceType === "vault" ? slot.path : "")
+          .setValue(slot.sourceType === "vault" ? slot.path : "")
           .onChange(async (val) => {
             const clean = val.trim();
             this.plugin.settings.slots[slotIndex] = {
@@ -860,7 +899,8 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           .setIcon("folder-open")
           .setTooltip("Import external file")
           .onClick(async (evt) => {
-            const doc = evt.currentTarget.ownerDocument;
+            const target = evt.currentTarget as HTMLElement | null;
+            const doc = target?.ownerDocument ?? document;
             const file = await pickSingleExternalFile(doc);
             if (!file) return;
             const imported = await importExternalFileToPlugin(this.plugin, file, subfolder);
@@ -891,7 +931,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       );
   }
 
-  renderReadabilityTab(containerEl) {
+  renderReadabilityTab(containerEl: HTMLElement): void {
     const { settings } = this.plugin;
 
     new Setting(containerEl)
@@ -903,7 +943,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         toggle.setValue(settings.translucentSettingsModal ?? true).onChange(async (val) => {
           settings.translucentSettingsModal = val;
           await this.plugin.saveSettings();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         })
       );
 
@@ -916,7 +956,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         toggle.setValue(settings.solidEmbeddedMedia).onChange(async (val) => {
           settings.solidEmbeddedMedia = val;
           await this.plugin.saveSettings();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
           this.display();
         })
       );
@@ -931,10 +971,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "%",
         getValue: () => settings.embedOpacity ?? 68,
         defaultValue: 68,
-        onChange: async (val) => {
+        onChange: (val) => {
           settings.embedOpacity = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
     }
@@ -950,9 +990,9 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           .addOption("none", "None (100% transparent)")
           .setValue(settings.readabilityMode)
           .onChange(async (val) => {
-            settings.readabilityMode = val;
+            settings.readabilityMode = val as ReadabilityMode;
             await this.plugin.saveSettings();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
             this.display();
           })
       );
@@ -967,10 +1007,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "%",
         getValue: () => settings.glassCardOpacity ?? 65,
         defaultValue: 65,
-        onChange: async (val) => {
+        onChange: (val) => {
           settings.glassCardOpacity = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
 
@@ -983,10 +1023,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "px",
         getValue: () => settings.glassCardBlur ?? 6,
         defaultValue: 6,
-        onChange: async (val) => {
+        onChange: (val) => {
           settings.glassCardBlur = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
     }
@@ -1000,7 +1040,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         toggle.setValue(settings.translucentSidebars).onChange(async (val) => {
           settings.translucentSidebars = val;
           await this.plugin.saveSettings();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
           this.display();
         })
       );
@@ -1015,10 +1055,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "%",
         getValue: () => settings.sidebarOpacity ?? 35,
         defaultValue: 35,
-        onChange: async (val) => {
+        onChange: (val) => {
           settings.sidebarOpacity = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
 
@@ -1031,28 +1071,28 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         unit: "px",
         getValue: () => settings.sidebarBlur ?? 6,
         defaultValue: 6,
-        onChange: async (val) => {
+        onChange: (val) => {
           settings.sidebarBlur = val;
           this.plugin.debouncedSave();
-          await this.plugin.refreshStylesOnly();
+          this.plugin.refreshStylesOnly();
         },
       });
     }
 
-    let pickerRef = null;
+    let pickerReset: ((value: string) => void) | null = null;
     new Setting(containerEl)
       .setName("Custom base color behind wallpaper")
       .setDesc(
         "Optional: set #000000 to match pure black images, or reset to use your theme's native background."
       )
       .addColorPicker((picker) => {
-        pickerRef = picker;
+        pickerReset = (val: string) => picker.setValue(val);
         picker
           .setValue(settings.customBaseColor || "#1e1e1e")
           .onChange(async (val) => {
             settings.customBaseColor = val;
             await this.plugin.saveSettings();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
           });
       })
       .addExtraButton((btn) =>
@@ -1061,9 +1101,9 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           .setTooltip("Use native theme color")
           .onClick(async () => {
             settings.customBaseColor = "";
-            if (pickerRef) pickerRef.setValue("#1e1e1e");
+            pickerReset?.("#1e1e1e");
             await this.plugin.saveSettings();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
           })
       );
 
@@ -1080,9 +1120,9 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           .addOption("none", "None (transparent)")
           .setValue(settings.modalStyle.effect)
           .onChange(async (val) => {
-            settings.modalStyle.effect = val;
+            settings.modalStyle.effect = val as ModalEffect;
             await this.plugin.saveSettings();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
             this.display();
           })
       );
@@ -1098,10 +1138,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           unit: "px",
           getValue: () => settings.modalStyle.blurRadius ?? 6,
           defaultValue: 6,
-          onChange: async (val) => {
+          onChange: (val) => {
             settings.modalStyle.blurRadius = val;
             this.plugin.debouncedSave();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
           },
         });
       }
@@ -1115,10 +1155,10 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           unit: "%",
           getValue: () => Math.round((settings.modalStyle.dimOpacity ?? 0.45) * 100),
           defaultValue: 45,
-          onChange: async (val) => {
+          onChange: (val) => {
             settings.modalStyle.dimOpacity = val / 100;
             this.plugin.debouncedSave();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
           },
         });
       }
@@ -1145,22 +1185,20 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
             .setPlaceholder("--my-css-var")
             .setValue(entry.attribute)
             .onChange(async (val) => {
-              const trimmed = val.trim();
-              settings.customTransparentVars[idx].attribute = trimmed;
+              const targetEntry = settings.customTransparentVars[idx];
+              if (targetEntry) {
+                targetEntry.attribute = val.trim();
+              }
               await this.plugin.saveSettings();
-              await this.plugin.refreshStylesOnly();
+              this.plugin.refreshStylesOnly();
             })
         );
         const cellDel = row.createEl("td", { cls: "better-bg-var-del-cell" });
         new Setting(cellDel).addExtraButton((btn) =>
           btn.setIcon("trash").onClick(async () => {
-            for (const win of this.plugin.windows) {
-              const attr = settings.customTransparentVars[idx]?.attribute?.trim();
-              if (attr) win.document.body?.style.removeProperty(attr);
-            }
             settings.customTransparentVars.splice(idx, 1);
             await this.plugin.saveSettings();
-            await this.plugin.refreshStylesOnly();
+            this.plugin.refreshStylesOnly();
             this.display();
           })
         );
@@ -1168,7 +1206,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
     }
   }
 
-  renderHistoryTab(containerEl) {
+  renderHistoryTab(containerEl: HTMLElement): void {
     const { settings } = this.plugin;
     if (!settings.history || settings.history.length === 0) {
       containerEl.createEl("p", {
@@ -1184,8 +1222,9 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         .setDesc(`${item.sourceType === "vault" ? "Vault" : "Imported"}: ${item.path}`)
         .addButton((btn) =>
           btn.setButtonText("Use now").onClick(async () => {
+            const baseSlot = settings.slots[0] ?? createWallpaperSlot(0);
             settings.slots[0] = {
-              ...settings.slots[0],
+              ...baseSlot,
               path: item.path,
               sourceType: item.sourceType,
               mediaType: item.mediaType,

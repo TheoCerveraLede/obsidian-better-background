@@ -4,3 +4,4 @@ data.json
 wallpapers/
 __pycache__/
 *.log
+main.js

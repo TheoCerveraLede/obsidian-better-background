@@ -1,10 +1,20 @@
-// src/wallpaperDom.js
+// src/wallpaperDom.ts
 import { Platform } from "obsidian";
+import type {
+  BetterBackgroundSettings,
+  MediaType,
+  WallpaperStyle,
+} from "./types";
 
 const CONTAINER_ID = "better-bg-container";
 const DYNAMIC_STYLE_ID = "better-bg-dynamic-styles";
 
-export function waitForMediaReady(element, timeoutMs = 2500) {
+type MediaElement = HTMLImageElement | HTMLVideoElement;
+
+export function waitForMediaReady(
+  element: MediaElement,
+  timeoutMs = 2500
+): Promise<void> {
   if (element instanceof HTMLImageElement) {
     if (element.complete && element.naturalWidth > 0) {
       return Promise.resolve();
@@ -16,17 +26,22 @@ export function waitForMediaReady(element, timeoutMs = 2500) {
   }
 
   return Promise.race([
-    new Promise((resolve) => {
+    new Promise<void>((resolve) => {
       const eventName = element instanceof HTMLImageElement ? "load" : "loadedmetadata";
       element.addEventListener(eventName, () => resolve(), { once: true });
       element.addEventListener("error", () => resolve(), { once: true });
     }),
-    new Promise((resolve) => window.setTimeout(resolve, timeoutMs)),
+    new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
   ]);
 }
 
-export function computeEffectiveStyle(slot, settings) {
-  const base = settings.useGlobalStyle ? settings.globalStyle : slot;
+export function computeEffectiveStyle(
+  slot: Partial<WallpaperStyle> | null | undefined,
+  settings: BetterBackgroundSettings
+): WallpaperStyle {
+  const base: Partial<WallpaperStyle> = settings.useGlobalStyle
+    ? settings.globalStyle
+    : (slot ?? settings.globalStyle);
   return {
     opacity: base.opacity ?? 18,
     blurRadius: base.blurRadius ?? 0,
@@ -45,7 +60,10 @@ export function computeEffectiveStyle(slot, settings) {
   };
 }
 
-export function applyBodyClassesAndDynamicCss(doc, settings) {
+export function applyBodyClassesAndDynamicCss(
+  doc: Document,
+  settings: BetterBackgroundSettings
+): void {
   const body = doc.body;
   if (!body) return;
 
@@ -62,10 +80,9 @@ export function applyBodyClassesAndDynamicCss(doc, settings) {
     "better-bg-live-settings"
   );
 
-  let styleEl = doc.getElementById(DYNAMIC_STYLE_ID);
+  let styleEl = doc.getElementById(DYNAMIC_STYLE_ID) as HTMLStyleElement | null;
   if (!settings.enabled) {
     styleEl?.remove();
-    clearCustomVars(doc, settings.customTransparentVars);
     doc.documentElement?.style.removeProperty("background-color");
     body.style.removeProperty("background-color");
     return;
@@ -94,17 +111,14 @@ export function applyBodyClassesAndDynamicCss(doc, settings) {
     }
   }
 
-  // Optional custom base color behind wallpaper (set on both html and body)
+  let baseColorCss = "";
   if (isBehind && settings.customBaseColor && settings.customBaseColor.trim() !== "") {
     const customCol = settings.customBaseColor.trim();
-    doc.documentElement?.style.setProperty("background-color", customCol, "important");
-    body.style.setProperty("background-color", customCol, "important");
-  } else {
-    doc.documentElement?.style.removeProperty("background-color");
-    body.style.removeProperty("background-color");
+    if (/^#[0-9a-fA-F]{3,8}$/.test(customCol)) {
+      baseColorCss = `html, body.better-bg-active.better-bg-behind { background-color: ${customCol}; }`;
+    }
   }
 
-  // Dynamic CSS variables for glass card, sidebars, embeds, and modal styles
   if (!styleEl) {
     styleEl = doc.createElement("style");
     styleEl.id = DYNAMIC_STYLE_ID;
@@ -120,25 +134,25 @@ export function applyBodyClassesAndDynamicCss(doc, settings) {
   const cardBlur = settings.glassCardBlur ?? 6;
   const sidebarBlur = settings.sidebarBlur ?? 6;
 
-  // Modal styling — targets Obsidian's actual .modal-bg element!
   const { effect, blurRadius, dimOpacity, dimColor, disableModalBg } = settings.modalStyle;
   let modalCss = "";
   if (isBehind) {
     if (disableModalBg || effect === "none") {
-      modalCss = `.modal-container .modal-bg { background: transparent !important; backdrop-filter: none !important; opacity: 0 !important; }`;
+      modalCss = `body.better-bg-active.better-bg-behind .modal-container .modal-bg { background: transparent; backdrop-filter: none; opacity: 0; }`;
     } else if (effect) {
       const dimRgb = dimColor === "white" ? "255, 255, 255" : "0, 0, 0";
-      const effectiveDim = (settings.translucentSettingsModal ?? true)
-        ? Math.min(dimOpacity ?? 0.45, 0.3)
-        : (dimOpacity ?? 0.45);
+      const effectiveDim =
+        settings.translucentSettingsModal ?? true
+          ? Math.min(dimOpacity ?? 0.45, 0.3)
+          : (dimOpacity ?? 0.45);
       const modalBg = effect.includes("dim") ? `rgba(${dimRgb}, ${effectiveDim})` : "transparent";
       const modalBackdrop = effect.includes("blur") ? `blur(${blurRadius ?? 6}px)` : "none";
       modalCss = `
-        .modal-container .modal-bg {
-          background-color: ${modalBg} !important;
-          backdrop-filter: ${modalBackdrop} !important;
-          -webkit-backdrop-filter: ${modalBackdrop} !important;
-          opacity: 1 !important;
+        body.better-bg-active.better-bg-behind .modal-container .modal-bg {
+          background-color: ${modalBg};
+          backdrop-filter: ${modalBackdrop};
+          -webkit-backdrop-filter: ${modalBackdrop};
+          opacity: 1;
         }
       `;
     }
@@ -148,8 +162,8 @@ export function applyBodyClassesAndDynamicCss(doc, settings) {
   if (isBehind && Array.isArray(settings.customTransparentVars)) {
     const varLines = settings.customTransparentVars
       .map((item) => item?.attribute?.trim())
-      .filter((attr) => attr && attr.startsWith("--") && /^--[a-zA-Z0-9_-]+$/.test(attr))
-      .map((attr) => `${attr}: transparent !important;`);
+      .filter((attr): attr is string => Boolean(attr && /^--[a-zA-Z0-9_-]+$/.test(attr)))
+      .map((attr) => `${attr}: transparent;`);
     if (varLines.length > 0) {
       customVarsCss = `body.better-bg-active.better-bg-behind { ${varLines.join(" ")} }`;
     }
@@ -164,24 +178,18 @@ export function applyBodyClassesAndDynamicCss(doc, settings) {
       --better-bg-embed-alpha: ${embedAlpha};
       --better-bg-embed-surface-bg: rgba(${baseRgb}, ${Math.max(0.15, embedAlpha * 0.8)});
     }
+    ${baseColorCss}
     ${customVarsCss}
     ${modalCss}
   `;
 }
 
-export function clearCustomVars(doc, varsList) {
-  const el = doc.body;
-  if (!el || !Array.isArray(varsList)) return;
-  for (const item of varsList) {
-    const attr = item?.attribute?.trim();
-    if (attr && attr.startsWith("--")) {
-      el.style.removeProperty(attr);
-    }
-  }
-}
-
-export function ensureContainer(doc, settings, effectiveStyle) {
-  let container = doc.getElementById(CONTAINER_ID);
+export function ensureContainer(
+  doc: Document,
+  settings: BetterBackgroundSettings,
+  effectiveStyle: WallpaperStyle
+): HTMLDivElement {
+  let container = doc.getElementById(CONTAINER_ID) as HTMLDivElement | null;
   if (!container) {
     container = doc.createElement("div");
     container.id = CONTAINER_ID;
@@ -196,11 +204,14 @@ export function ensureContainer(doc, settings, effectiveStyle) {
   return container;
 }
 
-export function updateContainerStyles(container, settings, effectiveStyle) {
+export function updateContainerStyles(
+  container: HTMLElement | null,
+  settings: BetterBackgroundSettings,
+  effectiveStyle: WallpaperStyle
+): void {
   if (!container) return;
 
   const isBehind = settings.renderMode === "behind-content";
-  // Key fix: opacity is NEVER locked to 100% — user has full 0..100% control in behind-content mode!
   const opacityFraction = Math.max(0, Math.min(1, (effectiveStyle.opacity ?? 18) / 100));
   const zIndex = isBehind ? "0" : `${effectiveStyle.overlayZIndex ?? 5}`;
 
@@ -211,7 +222,7 @@ export function updateContainerStyles(container, settings, effectiveStyle) {
     ? settings.mobileBackgroundHeight || "100vh"
     : "100vh";
 
-  Object.assign(container.style, {
+  container.setCssStyles({
     width,
     height,
     opacity: settings.enabled ? `${opacityFraction}` : "0",
@@ -221,11 +232,15 @@ export function updateContainerStyles(container, settings, effectiveStyle) {
   });
 }
 
-export function applyMediaGeometry(mediaEl, container, effectiveStyle) {
+export function applyMediaGeometry(
+  mediaEl: MediaElement | null,
+  container: HTMLElement | null,
+  effectiveStyle: WallpaperStyle
+): void {
   if (!mediaEl || !container) return;
 
   if (!effectiveStyle.reposition) {
-    Object.assign(mediaEl.style, {
+    mediaEl.setCssStyles({
       position: "absolute",
       left: "0",
       top: "0",
@@ -240,9 +255,12 @@ export function applyMediaGeometry(mediaEl, container, effectiveStyle) {
 
   const containerWidth = container.clientWidth || window.innerWidth || 1920;
   const containerHeight = container.clientHeight || window.innerHeight || 1080;
-  const isImage = mediaEl.tagName === "IMG";
-  const naturalWidth = (isImage ? mediaEl.naturalWidth : mediaEl.videoWidth) || containerWidth;
-  const naturalHeight = (isImage ? mediaEl.naturalHeight : mediaEl.videoHeight) || containerHeight;
+  const naturalWidth =
+    (mediaEl instanceof HTMLImageElement ? mediaEl.naturalWidth : mediaEl.videoWidth) ||
+    containerWidth;
+  const naturalHeight =
+    (mediaEl instanceof HTMLImageElement ? mediaEl.naturalHeight : mediaEl.videoHeight) ||
+    containerHeight;
 
   const minScale = Math.max(containerWidth / naturalWidth, containerHeight / naturalHeight);
   const scaleFactor = effectiveStyle.scale ?? 1;
@@ -258,7 +276,7 @@ export function applyMediaGeometry(mediaEl, container, effectiveStyle) {
   const offsetX = ((posX - 50) / 50) * maxOffsetX;
   const offsetY = ((posY - 50) / 50) * maxOffsetY;
 
-  Object.assign(mediaEl.style, {
+  mediaEl.setCssStyles({
     position: "absolute",
     width: `${scaledWidth}px`,
     height: `${scaledHeight}px`,
@@ -268,27 +286,41 @@ export function applyMediaGeometry(mediaEl, container, effectiveStyle) {
   });
 }
 
-export function createMediaDomElement(doc, resourceUrl, mediaType, effectiveStyle) {
+export function createMediaDomElement(
+  doc: Document,
+  resourceUrl: string,
+  mediaType: MediaType,
+  effectiveStyle: WallpaperStyle
+): MediaElement {
   const isVideo = mediaType === "video";
-  const el = isVideo ? doc.createElement("video") : doc.createElement("img");
-  el.className = "better-bg-media";
-  el.dataset.srcUrl = resourceUrl;
-  el.src = resourceUrl;
-
   if (isVideo) {
-    el.autoplay = true;
-    el.loop = true;
-    el.muted = true;
-    el.playsInline = true;
-    el.playbackRate = effectiveStyle.playbackSpeed ?? 1;
-  } else {
-    el.decoding = "async";
+    const video = doc.createElement("video");
+    video.className = "better-bg-media";
+    video.dataset.srcUrl = resourceUrl;
+    video.src = resourceUrl;
+    video.autoplay = true;
+    video.loop = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.playbackRate = effectiveStyle.playbackSpeed ?? 1;
+    return video;
   }
 
-  return el;
+  const img = doc.createElement("img");
+  img.className = "better-bg-media";
+  img.dataset.srcUrl = resourceUrl;
+  img.src = resourceUrl;
+  img.decoding = "async";
+  return img;
 }
 
-export async function mountOrCrossfadeMedia(doc, resourceUrl, mediaType, settings, effectiveStyle) {
+export async function mountOrCrossfadeMedia(
+  doc: Document,
+  resourceUrl: string | null,
+  mediaType: MediaType,
+  settings: BetterBackgroundSettings,
+  effectiveStyle: WallpaperStyle
+): Promise<void> {
   applyBodyClassesAndDynamicCss(doc, settings);
 
   if (!settings.enabled || !resourceUrl) {
@@ -299,11 +331,10 @@ export async function mountOrCrossfadeMedia(doc, resourceUrl, mediaType, setting
 
   const container = ensureContainer(doc, settings, effectiveStyle);
   container.classList.remove("better-bg-hidden");
-  const currentMedia = container.querySelector(".better-bg-media:last-of-type");
+  const currentMedia = container.querySelector<MediaElement>(".better-bg-media:last-of-type");
 
-  // If same resource is already mounted, just update styles/geometry in place!
   if (currentMedia && currentMedia.dataset.srcUrl === resourceUrl) {
-    if (currentMedia.tagName === "VIDEO") {
+    if (currentMedia instanceof HTMLVideoElement) {
       currentMedia.playbackRate = effectiveStyle.playbackSpeed ?? 1;
     }
     applyMediaGeometry(currentMedia, container, effectiveStyle);
@@ -312,31 +343,31 @@ export async function mountOrCrossfadeMedia(doc, resourceUrl, mediaType, setting
 
   const newMedia = createMediaDomElement(doc, resourceUrl, mediaType, effectiveStyle);
   const durationMs = Math.max(0, settings.transitionDurationMs ?? 700);
+  const transitionValue = durationMs > 0 ? `opacity ${durationMs}ms ease-in-out` : "none";
 
   newMedia.classList.add("better-bg-media-hidden");
-  newMedia.style.transition = durationMs > 0 ? `opacity ${durationMs}ms ease-in-out` : "none";
+  newMedia.setCssStyles({ transition: transitionValue });
   container.appendChild(newMedia);
 
   await waitForMediaReady(newMedia);
   applyMediaGeometry(newMedia, container, effectiveStyle);
 
-  if (newMedia.tagName === "VIDEO") {
+  if (newMedia instanceof HTMLVideoElement) {
     newMedia.play().catch(() => {});
   }
 
-  // Trigger smooth crossfade
-  await new Promise((resolve) => window.requestAnimationFrame(resolve));
+  await new Promise<number>((resolve) => window.requestAnimationFrame(resolve));
   newMedia.classList.remove("better-bg-media-hidden");
   newMedia.classList.add("better-bg-media-visible");
 
-  const allMedias = Array.from(container.querySelectorAll(".better-bg-media"));
+  const allMedias = Array.from(container.querySelectorAll<MediaElement>(".better-bg-media"));
   for (const oldEl of allMedias) {
     if (oldEl === newMedia) continue;
-    oldEl.style.transition = durationMs > 0 ? `opacity ${durationMs}ms ease-in-out` : "none";
+    oldEl.setCssStyles({ transition: transitionValue });
     oldEl.classList.remove("better-bg-media-visible");
     oldEl.classList.add("better-bg-media-hidden");
     window.setTimeout(() => {
-      if (oldEl.tagName === "VIDEO") {
+      if (oldEl instanceof HTMLVideoElement) {
         oldEl.pause();
         oldEl.removeAttribute("src");
       }
@@ -345,7 +376,7 @@ export async function mountOrCrossfadeMedia(doc, resourceUrl, mediaType, setting
   }
 }
 
-export function cleanupWindowDom(doc, settings) {
+export function cleanupWindowDom(doc: Document): void {
   doc.getElementById(CONTAINER_ID)?.remove();
   doc.getElementById(DYNAMIC_STYLE_ID)?.remove();
   doc.documentElement?.style.removeProperty("background-color");
@@ -363,8 +394,5 @@ export function cleanupWindowDom(doc, settings) {
       "better-bg-live-settings"
     );
     doc.body.style.removeProperty("background-color");
-  }
-  if (settings?.customTransparentVars) {
-    clearCustomVars(doc, settings.customTransparentVars);
   }
 }

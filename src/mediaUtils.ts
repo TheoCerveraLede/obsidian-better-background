@@ -1,37 +1,52 @@
-// src/mediaUtils.js
-import { Notice, TFile, TFolder, normalizePath } from "obsidian";
+// src/mediaUtils.ts
+import { App, DataAdapter, Notice, TFile, TFolder, normalizePath } from "obsidian";
 import {
   ALL_ALLOWED_EXTENSIONS,
   ALLOWED_GIF_EXTENSIONS,
   ALLOWED_VIDEO_EXTENSIONS,
   FILE_ACCEPT_STRING,
-} from "./constants.js";
+} from "./constants";
+import type {
+  BetterBackgroundSettings,
+  HistoryEntry,
+  ImportedMediaResult,
+  MediaType,
+  SourceType,
+  VaultMediaItem,
+  WallpaperSlot,
+} from "./types";
 
-export function getExtension(filename) {
+export interface PluginFileContext {
+  app: App;
+  manifest: { id: string };
+  settings: BetterBackgroundSettings;
+}
+
+export function getExtension(filename: string | undefined | null): string {
   if (!filename) return "";
   const idx = filename.lastIndexOf(".");
   return idx !== -1 ? filename.slice(idx + 1).toLowerCase() : "";
 }
 
-export function getBasename(filepath) {
+export function getBasename(filepath: string | undefined | null): string {
   if (!filepath) return "";
   const normalized = filepath.replace(/\\/g, "/");
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-export function detectMediaType(filename) {
+export function detectMediaType(filename: string | undefined | null): MediaType {
   const ext = getExtension(filename);
   if (ALLOWED_VIDEO_EXTENSIONS.includes(ext)) return "video";
   if (ALLOWED_GIF_EXTENSIONS.includes(ext)) return "gif";
   return "image";
 }
 
-export function isSupportedMediaPath(filepath) {
+export function isSupportedMediaPath(filepath: string): boolean {
   const ext = getExtension(filepath);
   return ALL_ALLOWED_EXTENSIONS.includes(ext);
 }
 
-export function validateExternalFile(file, sizeLimitMb = 0) {
+export function validateExternalFile(file: File, sizeLimitMb = 0): boolean {
   const ext = getExtension(file.name);
   if (!ext || !ALL_ALLOWED_EXTENSIONS.includes(ext)) {
     new Notice(`Unsupported file format: ${file.name}`);
@@ -44,21 +59,20 @@ export function validateExternalFile(file, sizeLimitMb = 0) {
   return true;
 }
 
-/**
- * Lists all supported wallpaper files inside a vault folder (or adapter folder like .obsidian/...),
- * sorted naturally (e.g. wallpapper2.png before wallpapper10.png).
- */
-export async function listVaultFolderMedia(app, rawFolderPath, includeSubfolders = false) {
+export async function listVaultFolderMedia(
+  app: App,
+  rawFolderPath: string,
+  includeSubfolders = false
+): Promise<VaultMediaItem[]> {
   const trimmed = (rawFolderPath || "").trim().replace(/^\/+|\/+$/g, "");
   if (!trimmed) return [];
 
   const folderPath = normalizePath(trimmed);
-  const results = [];
+  const results: VaultMediaItem[] = [];
 
-  // 1. Try fast Obsidian Vault index first (for normal vault folders like Assets/Backgrounds)
   const abstract = app.vault.getAbstractFileByPath(folderPath);
   if (abstract && abstract instanceof TFolder) {
-    const collectFromTFolder = (tfolder) => {
+    const collectFromTFolder = (tfolder: TFolder): void => {
       for (const child of tfolder.children) {
         if (child instanceof TFile && isSupportedMediaPath(child.path)) {
           results.push({
@@ -74,14 +88,13 @@ export async function listVaultFolderMedia(app, rawFolderPath, includeSubfolders
     };
     collectFromTFolder(abstract);
   } else {
-    // 2. Fallback to adapter.list (supports hidden paths like .obsidian/Assets/Backgrounds)
     const exists = await app.vault.adapter.exists(folderPath).catch(() => false);
     if (!exists) return [];
 
-    const collectFromAdapter = async (dir) => {
+    const collectFromAdapter = async (dir: string): Promise<void> => {
       const listed = await app.vault.adapter.list(dir).catch(() => null);
       if (!listed) return;
-      for (const filePath of listed.files || []) {
+      for (const filePath of listed.files ?? []) {
         if (isSupportedMediaPath(filePath)) {
           results.push({
             path: filePath,
@@ -106,11 +119,10 @@ export async function listVaultFolderMedia(app, rawFolderPath, includeSubfolders
   return results;
 }
 
-/**
- * Resolves a slot ({ path, sourceType }) into an accessible browser resource URL,
- * returning null if the file does not exist.
- */
-export async function resolveSlotResourceUrl(app, slot) {
+export async function resolveSlotResourceUrl(
+  app: App,
+  slot: Pick<WallpaperSlot, "path" | "sourceType"> | null | undefined
+): Promise<string | null> {
   if (!slot || !slot.path || !slot.path.trim()) return null;
 
   const cleanPath = normalizePath(slot.path.trim());
@@ -122,7 +134,6 @@ export async function resolveSlotResourceUrl(app, slot) {
     return app.vault.adapter.getResourcePath(fullConfigPath);
   }
 
-  // Default: 'vault' path (also handles hidden paths via adapter fallback)
   const abstract = app.vault.getAbstractFileByPath(cleanPath);
   if (abstract && abstract instanceof TFile) {
     return app.vault.getResourcePath(abstract);
@@ -133,7 +144,6 @@ export async function resolveSlotResourceUrl(app, slot) {
     return app.vault.adapter.getResourcePath(cleanPath);
   }
 
-  // Secondary check in case path was saved relative to .obsidian
   const altConfigPath = normalizePath(`${app.vault.configDir}/${cleanPath}`);
   if (await app.vault.adapter.exists(altConfigPath).catch(() => false)) {
     return app.vault.adapter.getResourcePath(altConfigPath);
@@ -142,24 +152,32 @@ export async function resolveSlotResourceUrl(app, slot) {
   return null;
 }
 
-export async function checkSlotExists(app, slot) {
+export async function checkSlotExists(
+  app: App,
+  slot: Pick<WallpaperSlot, "path" | "sourceType"> | null | undefined
+): Promise<boolean> {
   const url = await resolveSlotResourceUrl(app, slot);
   return url !== null;
 }
 
-/**
- * Resizes an image ONLY when keepOriginalQuality is false AND image exceeds maxWidth.
- * Preserves RGBA alpha transparency by exporting WebP/PNG instead of forcing opaque JPEG!
- */
-export async function processImageArrayBuffer(file, { keepOriginalQuality, maxWidth = 1920 }) {
-  if (keepOriginalQuality || !file.type.startsWith("image/") || file.type === "image/gif" || file.type === "image/svg+xml") {
+export async function processImageArrayBuffer(
+  file: File,
+  options: { keepOriginalQuality: boolean; maxWidth?: number }
+): Promise<{ buffer: ArrayBuffer; extOverride: string | null }> {
+  const maxWidth = options.maxWidth ?? 1920;
+  if (
+    options.keepOriginalQuality ||
+    !file.type.startsWith("image/") ||
+    file.type === "image/gif" ||
+    file.type === "image/svg+xml"
+  ) {
     return { buffer: await file.arrayBuffer(), extOverride: null };
   }
 
   try {
     const bitmap = await createImageBitmap(file);
     if (bitmap.width <= maxWidth) {
-      bitmap.close?.();
+      bitmap.close();
       return { buffer: await file.arrayBuffer(), extOverride: null };
     }
 
@@ -167,11 +185,15 @@ export async function processImageArrayBuffer(file, { keepOriginalQuality, maxWi
     const targetHeight = Math.round((bitmap.height / bitmap.width) * targetWidth);
     const canvas = new OffscreenCanvas(targetWidth, targetHeight);
     const ctx = canvas.getContext("2d", { alpha: true });
+    if (!ctx) {
+      bitmap.close();
+      return { buffer: await file.arrayBuffer(), extOverride: null };
+    }
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.clearRect(0, 0, targetWidth, targetHeight);
     ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
-    bitmap.close?.();
+    bitmap.close();
 
     const hasAlphaCandidate = file.type === "image/png" || file.type === "image/webp";
     const outputMime = hasAlphaCandidate ? "image/webp" : "image/jpeg";
@@ -184,7 +206,10 @@ export async function processImageArrayBuffer(file, { keepOriginalQuality, maxWi
   }
 }
 
-export async function ensureDirRecursive(adapter, dirPath) {
+export async function ensureDirRecursive(
+  adapter: DataAdapter,
+  dirPath: string
+): Promise<void> {
   const parts = normalizePath(dirPath).split("/");
   let current = "";
   for (const part of parts) {
@@ -196,7 +221,11 @@ export async function ensureDirRecursive(adapter, dirPath) {
   }
 }
 
-export async function importExternalFileToPlugin(plugin, file, subfolder = "imported") {
+export async function importExternalFileToPlugin(
+  plugin: PluginFileContext,
+  file: File,
+  subfolder = "imported"
+): Promise<ImportedMediaResult | null> {
   const { keepOriginalQuality, maxImportWidth, sizeLimitMb } = plugin.settings;
   if (!validateExternalFile(file, sizeLimitMb)) return null;
 
@@ -208,7 +237,8 @@ export async function importExternalFileToPlugin(plugin, file, subfolder = "impo
   let safeName = file.name.replace(/[^\w.\-() ]+/g, "_");
   if (extOverride) {
     const dot = safeName.lastIndexOf(".");
-    safeName = dot !== -1 ? `${safeName.slice(0, dot)}.${extOverride}` : `${safeName}.${extOverride}`;
+    safeName =
+      dot !== -1 ? `${safeName.slice(0, dot)}.${extOverride}` : `${safeName}.${extOverride}`;
   }
 
   const pluginRelDir = `plugins/${plugin.manifest.id}/wallpapers/${subfolder}`;
@@ -227,7 +257,7 @@ export async function importExternalFileToPlugin(plugin, file, subfolder = "impo
   };
 }
 
-export function pickSingleExternalFile(doc) {
+export function pickSingleExternalFile(doc: Document): Promise<File | null> {
   return new Promise((resolve) => {
     const input = doc.createElement("input");
     input.type = "file";
@@ -239,30 +269,44 @@ export function pickSingleExternalFile(doc) {
   });
 }
 
-export function pickExternalFolderFiles(doc) {
+export function pickExternalFolderFiles(doc: Document): Promise<File[] | null> {
   return new Promise((resolve) => {
     const input = doc.createElement("input");
     input.type = "file";
     input.accept = FILE_ACCEPT_STRING;
     input.multiple = true;
     input.webkitdirectory = true;
-    input.addEventListener("change", () => resolve(Array.from(input.files ?? [])), { once: true });
+    input.addEventListener(
+      "change",
+      () => resolve(Array.from(input.files ?? [])),
+      { once: true }
+    );
     input.addEventListener("cancel", () => resolve(null), { once: true });
     input.click();
   });
 }
 
-export function recordHistory(historyList, entry, maxEntries = 10) {
-  if (!entry || !entry.path) return historyList || [];
-  const filtered = (historyList || []).filter(
-    (item) => !(item.path === entry.path && item.sourceType === entry.sourceType)
+export function recordHistory(
+  historyList: HistoryEntry[],
+  entry: {
+    path: string;
+    sourceType?: SourceType;
+    mediaType?: MediaType;
+    fileName?: string;
+  },
+  maxEntries = 10
+): HistoryEntry[] {
+  if (!entry || !entry.path) return historyList ?? [];
+  const sourceType: SourceType = entry.sourceType ?? "vault";
+  const filtered = (historyList ?? []).filter(
+    (item) => !(item.path === entry.path && item.sourceType === sourceType)
   );
   return [
     {
       path: entry.path,
-      sourceType: entry.sourceType || "vault",
-      mediaType: entry.mediaType || detectMediaType(entry.path),
-      fileName: entry.fileName || getBasename(entry.path),
+      sourceType,
+      mediaType: entry.mediaType ?? detectMediaType(entry.path),
+      fileName: entry.fileName ?? getBasename(entry.path),
     },
     ...filtered,
   ].slice(0, maxEntries);
