@@ -35,6 +35,15 @@
   user-select: none;
 }
 
+#better-bg-container.better-bg-hidden,
+#better-bg-container .better-bg-media.better-bg-media-hidden {
+  opacity: 0 !important;
+}
+
+#better-bg-container .better-bg-media.better-bg-media-visible {
+  opacity: 1;
+}
+
 /* ==========================================================================
    CORE FIX: TRUE BACKGROUND MODE ("behind-content")
    Places .app-container at z-index: 1 above #better-bg-container (z-index: 0)

@@ -21,7 +21,7 @@ export function waitForMediaReady(element, timeoutMs = 2500) {
       element.addEventListener(eventName, () => resolve(), { once: true });
       element.addEventListener("error", () => resolve(), { once: true });
     }),
-    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+    new Promise((resolve) => window.setTimeout(resolve, timeoutMs)),
   ]);
 }
 
@@ -144,6 +144,17 @@ export function applyBodyClassesAndDynamicCss(doc, settings) {
     }
   }
 
+  let customVarsCss = "";
+  if (isBehind && Array.isArray(settings.customTransparentVars)) {
+    const varLines = settings.customTransparentVars
+      .map((item) => item?.attribute?.trim())
+      .filter((attr) => attr && attr.startsWith("--") && /^--[a-zA-Z0-9_-]+$/.test(attr))
+      .map((attr) => `${attr}: transparent !important;`);
+    if (varLines.length > 0) {
+      customVarsCss = `body.better-bg-active.better-bg-behind { ${varLines.join(" ")} }`;
+    }
+  }
+
   styleEl.textContent = `
     body.better-bg-active {
       --better-bg-card-bg: rgba(${baseRgb}, ${cardAlpha});
@@ -153,28 +164,20 @@ export function applyBodyClassesAndDynamicCss(doc, settings) {
       --better-bg-embed-alpha: ${embedAlpha};
       --better-bg-embed-surface-bg: rgba(${baseRgb}, ${Math.max(0.15, embedAlpha * 0.8)});
     }
+    ${customVarsCss}
     ${modalCss}
   `;
-
-  applyCustomVars(doc, settings.customTransparentVars, isBehind);
 }
 
-export function applyCustomVars(doc, varsList, active) {
+export function clearCustomVars(doc, varsList) {
   const el = doc.body;
   if (!el || !Array.isArray(varsList)) return;
   for (const item of varsList) {
     const attr = item?.attribute?.trim();
-    if (!attr || !attr.startsWith("--")) continue;
-    if (active) {
-      el.style.setProperty(attr, "transparent", "important");
-    } else {
+    if (attr && attr.startsWith("--")) {
       el.style.removeProperty(attr);
     }
   }
-}
-
-export function clearCustomVars(doc, varsList) {
-  applyCustomVars(doc, varsList, false);
 }
 
 export function ensureContainer(doc, settings, effectiveStyle) {
@@ -290,11 +293,12 @@ export async function mountOrCrossfadeMedia(doc, resourceUrl, mediaType, setting
 
   if (!settings.enabled || !resourceUrl) {
     const existing = doc.getElementById(CONTAINER_ID);
-    if (existing) existing.style.opacity = "0";
+    if (existing) existing.classList.add("better-bg-hidden");
     return;
   }
 
   const container = ensureContainer(doc, settings, effectiveStyle);
+  container.classList.remove("better-bg-hidden");
   const currentMedia = container.querySelector(".better-bg-media:last-of-type");
 
   // If same resource is already mounted, just update styles/geometry in place!
@@ -309,7 +313,7 @@ export async function mountOrCrossfadeMedia(doc, resourceUrl, mediaType, setting
   const newMedia = createMediaDomElement(doc, resourceUrl, mediaType, effectiveStyle);
   const durationMs = Math.max(0, settings.transitionDurationMs ?? 700);
 
-  newMedia.style.opacity = "0";
+  newMedia.classList.add("better-bg-media-hidden");
   newMedia.style.transition = durationMs > 0 ? `opacity ${durationMs}ms ease-in-out` : "none";
   container.appendChild(newMedia);
 
@@ -321,15 +325,17 @@ export async function mountOrCrossfadeMedia(doc, resourceUrl, mediaType, setting
   }
 
   // Trigger smooth crossfade
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  newMedia.style.opacity = "1";
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
+  newMedia.classList.remove("better-bg-media-hidden");
+  newMedia.classList.add("better-bg-media-visible");
 
   const allMedias = Array.from(container.querySelectorAll(".better-bg-media"));
   for (const oldEl of allMedias) {
     if (oldEl === newMedia) continue;
     oldEl.style.transition = durationMs > 0 ? `opacity ${durationMs}ms ease-in-out` : "none";
-    oldEl.style.opacity = "0";
-    setTimeout(() => {
+    oldEl.classList.remove("better-bg-media-visible");
+    oldEl.classList.add("better-bg-media-hidden");
+    window.setTimeout(() => {
       if (oldEl.tagName === "VIDEO") {
         oldEl.pause();
         oldEl.removeAttribute("src");
