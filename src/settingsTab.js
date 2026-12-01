@@ -63,17 +63,23 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
         })
     );
 
-    setting.addSlider((slider) =>
+    setting.addSlider((slider) => {
       slider
         .setLimits(min, max, step)
         .setValue(currentVal)
         .setDynamicTooltip()
-        .setInstant(true)
         .onChange(async (val) => {
           badge.setText(`${val}${unit}`);
           await onChange(val);
-        })
-    );
+        });
+      slider.sliderEl.addEventListener("input", () => {
+        const val = Number(slider.sliderEl.value);
+        if (!Number.isNaN(val)) {
+          badge.setText(`${val}${unit}`);
+          onChange(val);
+        }
+      });
+    });
     return setting;
   }
 
