@@ -1,0 +1,368 @@
+/* styles.css — Better Live Background */
+
+.better-bg-active .titlebar {
+  background-color: transparent !important;
+  border-bottom: none !important;
+}
+
+.windows .better-bg-active .titlebar {
+  -webkit-app-region: drag;
+}
+
+.better-bg-active .titlebar-button-container {
+  z-index: 9999;
+  -webkit-app-region: no-drag;
+}
+
+/* Main fixed wallpaper container */
+#better-bg-container {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 0.35s ease, filter 0.35s ease;
+}
+
+#better-bg-container .better-bg-media {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* ==========================================================================
+   CORE FIX: TRUE BACKGROUND MODE ("behind-content")
+   Places .app-container at z-index: 1 above #better-bg-container (z-index: 0)
+   and makes workspace/note containers transparent without breaking global
+   --background-primary!
+   ========================================================================== */
+
+body.better-bg-active.better-bg-behind .app-container {
+  position: relative;
+  z-index: 1;
+  background-color: transparent !important;
+}
+
+body.better-bg-active.better-bg-behind .horizontal-main-container,
+body.better-bg-active.better-bg-behind .workspace,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root > .workspace-tabs,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .workspace-tabs .workspace-tab-container,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .workspace-tabs .workspace-leaf,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .workspace-leaf-content,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .view-header,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .view-content,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .markdown-reading-view,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .markdown-preview-view,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .markdown-source-view.mod-cm6,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .cm-editor,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .cm-scroller,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .empty-state {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Keep empty margin around PDFs transparent so right-aligned wallpapers remain visible */
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .pdf-embed,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .pdf-container,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .pdf-viewer-container,
+body.better-bg-active.better-bg-behind .workspace-split.mod-root .pdfViewer {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* ==========================================================================
+   SOLID vs TRANSLUCENT EMBEDDED MEDIA (PDFs, images, code blocks, tables)
+   Note: Obsidian's PDF.js uses camelCase `.pdfViewer .page` & `.canvasWrapper`!
+   ========================================================================== */
+
+/* Mode A: Solid protection ON (100% opaque PDFs, images, code blocks & tables) */
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .pdf-toolbar,
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .pdf-sidebar-container {
+  background-color: var(--background-secondary) !important;
+  opacity: 1 !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .pdf-container .pdfViewer .page,
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .pdf-container .pdfViewer .canvasWrapper {
+  opacity: 1 !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .markdown-rendered img,
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .image-embed img,
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .cm-content img {
+  opacity: 1 !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .markdown-rendered pre,
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .HyperMD-codeblock-bg,
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .cm-line.HyperMD-codeblock {
+  background-color: var(--code-background) !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .markdown-rendered table,
+body.better-bg-active.better-bg-behind.better-bg-solid-embeds .cm-embed-block table {
+  background-color: var(--background-primary) !important;
+}
+
+/* Mode B: Solid protection OFF -> Translucent PDFs, images, code blocks & tables
+   so the wallpaper behind them visibly shines through! */
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .pdf-toolbar {
+  background-color: var(--better-bg-embed-surface-bg, rgba(24, 24, 26, 0.65)) !important;
+  backdrop-filter: blur(4px);
+}
+
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .pdf-container .pdfViewer .page {
+  opacity: var(--better-bg-embed-alpha, 0.68) !important;
+  background-color: transparent !important;
+  transition: opacity 0.2s ease;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .markdown-rendered img,
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .image-embed img,
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .cm-content img {
+  opacity: var(--better-bg-embed-alpha, 0.68) !important;
+  transition: opacity 0.2s ease;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .markdown-rendered pre,
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .HyperMD-codeblock-bg,
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .cm-line.HyperMD-codeblock,
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .callout {
+  background-color: var(--better-bg-embed-surface-bg, rgba(20, 20, 22, 0.55)) !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .markdown-rendered table,
+body.better-bg-active.better-bg-behind.better-bg-translucent-embeds .cm-embed-block table {
+  background-color: var(--better-bg-embed-surface-bg, rgba(20, 20, 22, 0.45)) !important;
+}
+
+/* ==========================================================================
+   READABILITY MODES
+   ========================================================================== */
+
+/* 1. Subtle adaptive text halo — strictly excludes PDF .textLayer! */
+body.better-bg-active.better-bg-behind.better-bg-readability-halo.theme-dark
+  .workspace-split.mod-root
+  .inline-title,
+body.better-bg-active.better-bg-behind.better-bg-readability-halo.theme-dark
+  .workspace-split.mod-root
+  .markdown-preview-view
+  :is(p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote):not(.pdf-embed *):not(.pdfViewer *),
+body.better-bg-active.better-bg-behind.better-bg-readability-halo.theme-dark
+  .workspace-split.mod-root
+  .cm-s-obsidian
+  .cm-line:not(.HyperMD-codeblock) {
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.92), 0 0 3px rgba(0, 0, 0, 0.78);
+}
+
+body.better-bg-active.better-bg-behind.better-bg-readability-halo.theme-light
+  .workspace-split.mod-root
+  .inline-title,
+body.better-bg-active.better-bg-behind.better-bg-readability-halo.theme-light
+  .workspace-split.mod-root
+  .markdown-preview-view
+  :is(p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote):not(.pdf-embed *):not(.pdfViewer *),
+body.better-bg-active.better-bg-behind.better-bg-readability-halo.theme-light
+  .workspace-split.mod-root
+  .cm-s-obsidian
+  .cm-line:not(.HyperMD-codeblock) {
+  text-shadow: 0 1px 6px rgba(255, 255, 255, 0.95), 0 0 3px rgba(255, 255, 255, 0.82);
+}
+
+/* 2. Frosted glass card around central note column */
+body.better-bg-active.better-bg-behind.better-bg-readability-glass
+  .workspace-split.mod-root
+  .markdown-preview-sizer,
+body.better-bg-active.better-bg-behind.better-bg-readability-glass
+  .workspace-split.mod-root
+  .cm-sizer {
+  background-color: var(--better-bg-card-bg, rgba(20, 20, 22, 0.65)) !important;
+  backdrop-filter: blur(var(--better-bg-card-blur, 6px)) !important;
+  -webkit-backdrop-filter: blur(var(--better-bg-card-blur, 6px)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.24);
+  border-radius: 12px;
+  padding-left: 26px !important;
+  padding-right: 26px !important;
+  padding-top: 18px;
+  padding-bottom: 26px;
+  margin-top: 8px;
+  margin-bottom: 16px;
+  box-sizing: border-box;
+}
+
+/* 3. Soft pane tint across entire note viewport */
+body.better-bg-active.better-bg-behind.better-bg-readability-tint
+  .workspace-split.mod-root
+  .view-content {
+  background: var(--better-bg-card-bg, rgba(20, 20, 22, 0.65)) !important;
+  background-color: var(--better-bg-card-bg, rgba(20, 20, 22, 0.65)) !important;
+  backdrop-filter: blur(var(--better-bg-card-blur, 6px)) !important;
+  -webkit-backdrop-filter: blur(var(--better-bg-card-blur, 6px)) !important;
+}
+
+/* ==========================================================================
+   TRANSLUCENT SIDEBARS, RIBBON, TOP TAB BAR & STATUS BAR
+   Matches Obsidian 1.x exact selectors from app.css (.mod-sidedock,
+   .mod-primary-split, .mod-secondary-split, .workspace-ribbon.mod-primary:before,
+   .workspace-tabs, .workspace-leaf, .workspace-sidedock-vault-profile)
+   ========================================================================== */
+
+/* Step 1: Strip ALL nested opaque backgrounds inside sidebars, ribbon & headers
+   so alpha layers never stack/multiply! */
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-ribbon.mod-primary::before,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .sidebar-toggle-button,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .workspace-tabs,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .workspace-tab-container,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .workspace-tabs .workspace-leaf,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .workspace-leaf-content,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .workspace-tab-header-container,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .workspace-tab-header.is-active,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .view-header,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .view-content,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .nav-header,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-sidedock .nav-files-container,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-sidedock-vault-profile {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Step 2: Apply single-layer translucent background + backdrop blur to outer chrome */
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-ribbon,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-ribbon.mod-primary,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-split.mod-sidedock,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-split.mod-primary-split,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-split.mod-secondary-split,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-split.mod-root > .workspace-tabs > .workspace-tab-header-container,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .mod-top .workspace-tab-header-container,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .status-bar {
+  background: var(--better-bg-sidebar-bg, rgba(24, 24, 26, 0.35)) !important;
+  background-color: var(--better-bg-sidebar-bg, rgba(24, 24, 26, 0.35)) !important;
+  backdrop-filter: blur(var(--better-bg-sidebar-blur, 6px)) !important;
+  -webkit-backdrop-filter: blur(var(--better-bg-sidebar-blur, 6px)) !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-split.mod-root .workspace-tab-header.is-active {
+  background-color: var(--better-bg-sidebar-bg, rgba(24, 24, 26, 0.35)) !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-split.mod-root .workspace-tab-header.is-active::before,
+body.better-bg-active.better-bg-behind.better-bg-translucent-sidebars .workspace-split.mod-root .workspace-tab-header.is-active::after {
+  box-shadow: none !important;
+}
+
+/* ==========================================================================
+   TRANSLUCENT SETTINGS MODAL (For live visual preview while adjusting sliders!)
+   ========================================================================== */
+
+body.better-bg-active.better-bg-behind.better-bg-live-settings .modal-container .modal.mod-settings {
+  background-color: rgba(20, 20, 24, 0.72) !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-live-settings.theme-light .modal-container .modal.mod-settings {
+  background-color: rgba(250, 250, 252, 0.76) !important;
+}
+
+body.better-bg-active.better-bg-behind.better-bg-live-settings .modal-container .modal.mod-settings .vertical-tab-header,
+body.better-bg-active.better-bg-behind.better-bg-live-settings .modal-container .modal.mod-settings .vertical-tab-content-container,
+body.better-bg-active.better-bg-behind.better-bg-live-settings .modal-container .modal.mod-settings .vertical-tab-content {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* Mobile drawers safety */
+body.is-mobile.better-bg-active .workspace-drawer.mod-left,
+body.is-mobile.better-bg-active .workspace-drawer.mod-right,
+body.is-mobile.better-bg-active .vertical-tab-content-container {
+  backdrop-filter: blur(6px);
+  background: rgba(18, 18, 18, 0.82);
+}
+
+/* ==========================================================================
+   SETTINGS UI STYLES
+   ========================================================================== */
+
+.better-bg-settings-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.better-bg-settings-nav button {
+  cursor: pointer;
+}
+
+.better-bg-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 8px;
+  background-color: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-size: 0.9em;
+}
+
+.better-bg-status-banner code {
+  font-size: 0.88em;
+}
+
+.better-bg-value-badge {
+  min-width: 48px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85em;
+  color: var(--text-muted);
+  margin-right: 6px;
+}
+
+.better-bg-var-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 12px 0;
+}
+
+.better-bg-var-table th,
+.better-bg-var-table td {
+  border: 1px solid var(--background-modifier-border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.better-bg-var-table .setting-item {
+  border: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+.better-bg-quick-btns {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.better-bg-folder-count {
+  margin-top: 4px;
+  color: var(--text-accent);
+}
+
+.better-bg-var-del-cell {
+  width: 44px;
+}
+
+.better-bg-muted-note {
+  color: var(--text-muted);
+}

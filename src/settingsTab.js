@@ -1,0 +1,1195 @@
+// src/settingsTab.js
+import { Notice, Platform, PluginSettingTab, Setting } from "obsidian";
+import {
+  DAYS_OF_WEEK,
+  DEFAULT_SETTINGS,
+  DEFAULT_WALLPAPER_STYLE,
+  SCHEDULE_PREVIEW_OPTIONS,
+  WALLPAPER_INTERVALS,
+  createWallpaperSlot,
+} from "./constants.js";
+import {
+  checkSlotExists,
+  detectMediaType,
+  getBasename,
+  importExternalFileToPlugin,
+  listVaultFolderMedia,
+  pickExternalFolderFiles,
+  pickSingleExternalFile,
+  recordHistory,
+} from "./mediaUtils.js";
+import { isValidTimeFormat } from "./scheduler.js";
+
+export class BetterBackgroundSettingTab extends PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+    this.activeTab = "general"; // 'general' | 'schedule' | 'readability' | 'history'
+  }
+
+  getEditableStyleTarget() {
+    if (this.plugin.settings.useGlobalStyle) {
+      return this.plugin.settings.globalStyle;
+    }
+    return this.plugin.settings.currentWallpaper;
+  }
+
+  addSliderWithReset(containerEl, {
+    name,
+    desc,
+    min,
+    max,
+    step,
+    unit = "",
+    getValue,
+    defaultValue,
+    onChange,
+  }) {
+    const currentVal = getValue();
+    const setting = new Setting(containerEl).setName(name).setDesc(desc);
+    const badge = setting.controlEl.createSpan({
+      cls: "better-bg-value-badge",
+      text: `${currentVal}${unit}`,
+    });
+
+    setting.addExtraButton((btn) =>
+      btn
+        .setIcon("rotate-ccw")
+        .setTooltip(`Reset (${defaultValue}${unit})`)
+        .onClick(async () => {
+          await onChange(defaultValue);
+          badge.setText(`${defaultValue}${unit}`);
+          this.display();
+        })
+    );
+
+    setting.addSlider((slider) =>
+      slider
+        .setLimits(min, max, step)
+        .setValue(currentVal)
+        .setDynamicTooltip()
+        .setInstant(true)
+        .onChange(async (val) => {
+          badge.setText(`${val}${unit}`);
+          await onChange(val);
+        })
+    );
+    return setting;
+  }
+
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    // Status Banner + Quick Test Controls (safe DOM element creation)
+    const banner = containerEl.createDiv({ cls: "better-bg-status-banner" });
+    const statusInfo = banner.createDiv();
+    const activeName = getBasename(this.plugin.settings.currentWallpaper?.path) || "None";
+    const modeLabel =
+      this.plugin.settings.renderMode === "behind-content"
+        ? "Behind content (z-index: 0)"
+        : "Classic overlay";
+
+    statusInfo.createEl("strong", { text: "Current wallpaper: " });
+    statusInfo.createEl("code", { text: activeName });
+    statusInfo.createEl("br");
+    statusInfo.createEl("span", { cls: "better-bg-muted-note", text: `Layer: ${modeLabel}` });
+
+    const quickBtns = banner.createDiv({ cls: "better-bg-quick-btns" });
+    const nextBtn = quickBtns.createEl("button", { text: "Next" });
+    nextBtn.onclick = async () => {
+      await this.plugin.stepWallpaper("next");
+      this.display();
+    };
+
+    const randBtn = quickBtns.createEl("button", { text: "Random" });
+    randBtn.onclick = async () => {
+      await this.plugin.stepWallpaper("random");
+      this.display();
+    };
+
+    const toggleBtn = quickBtns.createEl("button", {
+      text: this.plugin.settings.enabled ? "Hide" : "Show",
+    });
+    if (!this.plugin.settings.enabled) {
+      toggleBtn.classList.add("mod-cta");
+    }
+    toggleBtn.onclick = async () => {
+      this.plugin.settings.enabled = !this.plugin.settings.enabled;
+      await this.plugin.saveSettings();
+      await this.plugin.refreshAllWindows("current");
+      this.display();
+    };
+
+    // Navigation Tabs
+    const nav = containerEl.createDiv({ cls: "better-bg-settings-nav" });
+    const tabs = [
+      { id: "general", label: "Appearance & Media" },
+      { id: "schedule", label: "Rotation & Schedules" },
+      { id: "readability", label: "Readability & Layers" },
+      { id: "history", label: "History" },
+    ];
+
+    for (const tab of tabs) {
+      const btn = nav.createEl("button", { text: tab.label });
+      if (this.activeTab === tab.id) {
+        btn.classList.add("mod-cta");
+      }
+      btn.onclick = () => {
+        this.activeTab = tab.id;
+        this.display();
+      };
+    }
+
+    const bodyContainer = containerEl.createDiv();
+    if (this.activeTab === "general") {
+      this.renderGeneralTab(bodyContainer);
+    } else if (this.activeTab === "schedule") {
+      this.renderScheduleTab(bodyContainer);
+    } else if (this.activeTab === "readability") {
+      this.renderReadabilityTab(bodyContainer);
+    } else {
+      this.renderHistoryTab(bodyContainer);
+    }
+  }
+
+  renderGeneralTab(containerEl) {
+    const { settings } = this.plugin;
+    const styleTarget = this.getEditableStyleTarget();
+
+    new Setting(containerEl)
+      .setName("Layer render mode")
+      .setDesc(
+        "\"Behind content\" renders the wallpaper behind your notes, PDFs, and images without washing out text or covering pages."
+      )
+      .addDropdown((dd) =>
+        dd
+          .addOption("behind-content", "Behind content (Recommended)")
+          .addOption("overlay", "Overlay (Classic z-index)")
+          .setValue(settings.renderMode)
+          .onChange(async (val) => {
+            settings.renderMode = val;
+            await this.plugin.saveSettings();
+            await this.plugin.refreshAllWindows("current");
+            this.display();
+          })
+      );
+
+    const pickerSetting = new Setting(containerEl)
+      .setName("Select a single image, GIF, or video")
+      .setDesc(
+        settings.scheduleMode === "static"
+          ? `Current static file: ${settings.slots[0]?.path || "Not set"}`
+          : "Imports a single file and switches schedule mode to Static."
+      );
+
+    pickerSetting.addButton((btn) =>
+      btn
+        .setButtonText("Browse file")
+        .setIcon("folder-open")
+        .setCta()
+        .onClick(async (evt) => {
+          const doc = evt.currentTarget.ownerDocument;
+          const file = await pickSingleExternalFile(doc);
+          if (!file) return;
+          const imported = await importExternalFileToPlugin(this.plugin, file, "static");
+          if (!imported) return;
+
+          settings.slots[0] = {
+            ...settings.slots[0],
+            path: imported.path,
+            sourceType: imported.sourceType,
+            mediaType: imported.mediaType,
+          };
+          settings.history = recordHistory(settings.history, imported);
+          if (settings.scheduleMode !== "static") {
+            settings.scheduleMode = "static";
+            this.plugin.restartScheduleTimer();
+          }
+          await this.plugin.saveSettings();
+          await this.plugin.refreshAllWindows("current");
+          this.display();
+        })
+    );
+
+    new Setting(containerEl)
+      .setName("Use global visual settings")
+      .setDesc("Apply the same opacity, blur, brightness, and position across all wallpapers.")
+      .addToggle((toggle) =>
+        toggle.setValue(settings.useGlobalStyle).onChange(async (val) => {
+          settings.useGlobalStyle = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshStylesOnly();
+          this.display();
+        })
+      );
+
+    this.addSliderWithReset(containerEl, {
+      name: "Wallpaper opacity",
+      desc: "Controls wallpaper visibility (unlocked in all render modes).",
+      min: 0,
+      max: 100,
+      step: 1,
+      unit: "%",
+      getValue: () => styleTarget.opacity ?? 18,
+      defaultValue: DEFAULT_WALLPAPER_STYLE.opacity,
+      onChange: async (val) => {
+        styleTarget.opacity = val;
+        this.plugin.debouncedSave();
+        await this.plugin.refreshStylesOnly();
+      },
+    });
+
+    this.addSliderWithReset(containerEl, {
+      name: "Blur radius",
+      desc: "Applies Gaussian blur to the wallpaper in pixels (0px = full sharpness).",
+      min: 0,
+      max: 30,
+      step: 1,
+      unit: "px",
+      getValue: () => styleTarget.blurRadius ?? 0,
+      defaultValue: DEFAULT_WALLPAPER_STYLE.blurRadius,
+      onChange: async (val) => {
+        styleTarget.blurRadius = val;
+        this.plugin.debouncedSave();
+        await this.plugin.refreshStylesOnly();
+      },
+    });
+
+    this.addSliderWithReset(containerEl, {
+      name: "Brightness",
+      desc: "Adjusts wallpaper brightness (100% = original).",
+      min: 20,
+      max: 150,
+      step: 1,
+      unit: "%",
+      getValue: () => styleTarget.brightness ?? 100,
+      defaultValue: DEFAULT_WALLPAPER_STYLE.brightness,
+      onChange: async (val) => {
+        styleTarget.brightness = val;
+        this.plugin.debouncedSave();
+        await this.plugin.refreshStylesOnly();
+      },
+    });
+
+    this.addSliderWithReset(containerEl, {
+      name: "Contrast",
+      desc: "Adjusts wallpaper contrast (100% = original).",
+      min: 0,
+      max: 200,
+      step: 1,
+      unit: "%",
+      getValue: () => styleTarget.contrast ?? 100,
+      defaultValue: DEFAULT_WALLPAPER_STYLE.contrast,
+      onChange: async (val) => {
+        styleTarget.contrast = val;
+        this.plugin.debouncedSave();
+        await this.plugin.refreshStylesOnly();
+      },
+    });
+
+    this.addSliderWithReset(containerEl, {
+      name: "Saturation",
+      desc: "Adjusts wallpaper color intensity (100% = original).",
+      min: 0,
+      max: 200,
+      step: 1,
+      unit: "%",
+      getValue: () => styleTarget.saturation ?? 100,
+      defaultValue: DEFAULT_WALLPAPER_STYLE.saturation,
+      onChange: async (val) => {
+        styleTarget.saturation = val;
+        this.plugin.debouncedSave();
+        await this.plugin.refreshStylesOnly();
+      },
+    });
+
+    new Setting(containerEl)
+      .setName("Blend mode")
+      .setDesc(
+        "\"Lighten\" or \"Screen\" seamlessly blends pure black backgrounds with Obsidian's dark theme."
+      )
+      .addDropdown((dd) =>
+        dd
+          .addOption("normal", "Normal")
+          .addOption("lighten", "Lighten (Blends black backgrounds)")
+          .addOption("screen", "Screen (Soft on dark themes)")
+          .addOption("soft-light", "Soft Light")
+          .setValue(styleTarget.blendMode || "normal")
+          .onChange(async (val) => {
+            styleTarget.blendMode = val;
+            await this.plugin.saveSettings();
+            await this.plugin.refreshStylesOnly();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Enable manual reposition & scale")
+      .setDesc("Adjust horizontal/vertical alignment and zoom manually.")
+      .addToggle((toggle) =>
+        toggle.setValue(styleTarget.reposition ?? false).onChange(async (val) => {
+          styleTarget.reposition = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshStylesOnly();
+          this.display();
+        })
+      );
+
+    if (styleTarget.reposition) {
+      new Setting(containerEl)
+        .setName("Quick alignment")
+        .setDesc("Snap horizontally when the subject is off-center.")
+        .addDropdown((dd) =>
+          dd
+            .addOption("0", "Left")
+            .addOption("50", "Center")
+            .addOption("100", "Right")
+            .setValue(String(styleTarget.positionPreset || "50"))
+            .onChange(async (val) => {
+              styleTarget.positionPreset = val;
+              styleTarget.positionX = Number.parseInt(val, 10);
+              await this.plugin.saveSettings();
+              await this.plugin.refreshStylesOnly();
+              this.display();
+            })
+        );
+
+      this.addSliderWithReset(containerEl, {
+        name: "Horizontal position (X)",
+        desc: "Horizontal pan offset.",
+        min: 0,
+        max: 100,
+        step: 1,
+        unit: "%",
+        getValue: () => styleTarget.positionX ?? 50,
+        defaultValue: 50,
+        onChange: async (val) => {
+          styleTarget.positionX = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+
+      this.addSliderWithReset(containerEl, {
+        name: "Vertical position (Y)",
+        desc: "Vertical pan offset.",
+        min: 0,
+        max: 100,
+        step: 1,
+        unit: "%",
+        getValue: () => styleTarget.positionY ?? 50,
+        defaultValue: 50,
+        onChange: async (val) => {
+          styleTarget.positionY = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+
+      this.addSliderWithReset(containerEl, {
+        name: "Image scale (Zoom)",
+        desc: "Zoom in or out relative to viewport coverage (1x = standard fit).",
+        min: 0.5,
+        max: 2.5,
+        step: 0.05,
+        unit: "x",
+        getValue: () => styleTarget.scale ?? 1,
+        defaultValue: 1,
+        onChange: async (val) => {
+          styleTarget.scale = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+    } else {
+      new Setting(containerEl)
+        .setName("Object fit mode")
+        .setDesc("How the wallpaper scales to fill the window.")
+        .addDropdown((dd) =>
+          dd
+            .addOption("cover", "Cover viewport (cover)")
+            .addOption("contain", "Fit inside viewport (contain)")
+            .addOption("fill", "Stretch (fill)")
+            .addOption("none", "Original size (none)")
+            .setValue(styleTarget.objectFit || "cover")
+            .onChange(async (val) => {
+              styleTarget.objectFit = val;
+              await this.plugin.saveSettings();
+              await this.plugin.refreshStylesOnly();
+            })
+        );
+    }
+
+    if (settings.renderMode === "overlay") {
+      this.addSliderWithReset(containerEl, {
+        name: "Overlay layer order (z-index)",
+        desc: "Only applies in Overlay mode.",
+        min: -10,
+        max: 100,
+        step: 1,
+        unit: "",
+        getValue: () => styleTarget.overlayZIndex ?? 5,
+        defaultValue: 5,
+        onChange: async (val) => {
+          styleTarget.overlayZIndex = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+    }
+
+    this.addSliderWithReset(containerEl, {
+      name: "Video playback speed",
+      desc: "Applies to .mp4 / .webm video wallpapers (0.25x – 2.0x).",
+      min: 0.25,
+      max: 2,
+      step: 0.25,
+      unit: "x",
+      getValue: () => styleTarget.playbackSpeed ?? 1,
+      defaultValue: 1,
+      onChange: async (val) => {
+        styleTarget.playbackSpeed = val;
+        this.plugin.debouncedSave();
+        await this.plugin.refreshStylesOnly();
+      },
+    });
+
+    this.addSliderWithReset(containerEl, {
+      name: "Smooth transition (Crossfade)",
+      desc: "Fade duration in milliseconds when switching wallpapers.",
+      min: 0,
+      max: 2000,
+      step: 100,
+      unit: "ms",
+      getValue: () => settings.transitionDurationMs ?? 700,
+      defaultValue: DEFAULT_SETTINGS.transitionDurationMs,
+      onChange: async (val) => {
+        settings.transitionDurationMs = val;
+        this.plugin.debouncedSave();
+      },
+    });
+
+    new Setting(containerEl)
+      .setName("Preserve original resolution & alpha channel (RGBA)")
+      .setDesc(
+        "Keeps transparent PNGs intact at full resolution when importing external files instead of compressing to JPEG."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(settings.keepOriginalQuality).onChange(async (val) => {
+          settings.keepOriginalQuality = val;
+          await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Show quick switch button in left ribbon")
+      .setDesc("Adds a ribbon icon to cycle to the next wallpaper with one click.")
+      .addToggle((toggle) =>
+        toggle.setValue(settings.showRibbonIcon ?? true).onChange(async (val) => {
+          settings.showRibbonIcon = val;
+          await this.plugin.saveSettings();
+          this.plugin.syncRibbonIcon();
+        })
+      );
+
+    if (Platform.isMobileApp) {
+      new Setting(containerEl)
+        .setName("Mobile dimensions")
+        .setDesc("Custom CSS width and height on mobile devices (e.g. 100vw / 100vh).")
+        .addText((txt) =>
+          txt
+            .setPlaceholder("100vw")
+            .setValue(settings.mobileBackgroundWidth)
+            .onChange(async (val) => {
+              settings.mobileBackgroundWidth = val.trim() || "100vw";
+              await this.plugin.saveSettings();
+              await this.plugin.refreshStylesOnly();
+            })
+        )
+        .addText((txt) =>
+          txt
+            .setPlaceholder("100vh")
+            .setValue(settings.mobileBackgroundHeight)
+            .onChange(async (val) => {
+              settings.mobileBackgroundHeight = val.trim() || "100vh";
+              await this.plugin.saveSettings();
+              await this.plugin.refreshStylesOnly();
+            })
+        );
+    }
+  }
+
+  renderScheduleTab(containerEl) {
+    const { settings } = this.plugin;
+
+    new Setting(containerEl)
+      .setName("Schedule & rotation mode")
+      .setDesc("Choose how wallpapers switch or rotate automatically.")
+      .addDropdown((dd) =>
+        dd
+          .addOption("auto-rotate", "Auto-rotate (Folder or Playlist)")
+          .addOption("static", "Static (Single wallpaper)")
+          .addOption("day-night", "Day & Night")
+          .addOption("weekly", "Weekly (Monday to Sunday)")
+          .setValue(settings.scheduleMode)
+          .onChange(async (val) => {
+            settings.scheduleMode = val;
+            settings.previewSlot = "off";
+            await this.plugin.saveSettings();
+            this.plugin.restartScheduleTimer();
+            await this.plugin.refreshAllWindows("current");
+            this.display();
+          })
+      );
+
+    if (settings.scheduleMode === "auto-rotate") {
+      new Setting(containerEl)
+        .setName("Wallpaper collection source")
+        .setDesc(
+          "Reading directly from a Vault folder avoids duplicating files and preserves 100% PNG sharpness."
+        )
+        .addDropdown((dd) =>
+          dd
+            .addOption("vault-folder", "Vault folder (Direct)")
+            .addOption("imported-list", "Imported external folder")
+            .setValue(settings.autoRotate.sourceMode)
+            .onChange(async (val) => {
+              settings.autoRotate.sourceMode = val;
+              await this.plugin.saveSettings();
+              await this.plugin.refreshAllWindows("current");
+              this.display();
+            })
+        );
+
+      if (settings.autoRotate.sourceMode === "vault-folder") {
+        const folderSetting = new Setting(containerEl)
+          .setName("Vault folder path")
+          .setDesc("Example: Assets/Backgrounds");
+
+        const countSpan = folderSetting.descEl.createDiv({
+          cls: "better-bg-folder-count",
+          text: "Checking folder...",
+        });
+
+        const updateCount = async (pathStr) => {
+          const found = await listVaultFolderMedia(
+            this.app,
+            pathStr,
+            settings.autoRotate.includeSubfolders
+          );
+          countSpan.setText(
+            found.length > 0
+              ? `${found.length} wallpapers found and ready to rotate.`
+              : "No supported images or videos found at this path."
+          );
+        };
+        updateCount(settings.autoRotate.vaultFolderPath);
+
+        folderSetting.addText((txt) =>
+          txt
+            .setPlaceholder("Assets/Backgrounds")
+            .setValue(settings.autoRotate.vaultFolderPath)
+            .onChange(async (val) => {
+              settings.autoRotate.vaultFolderPath = val.trim();
+              await this.plugin.saveSettings();
+              await updateCount(settings.autoRotate.vaultFolderPath);
+            })
+        );
+
+        folderSetting.addButton((btn) =>
+          btn.setButtonText("Apply").onClick(async () => {
+            await this.plugin.refreshAllWindows("current");
+            this.display();
+          })
+        );
+
+        new Setting(containerEl)
+          .setName("Include subfolders")
+          .setDesc("Recursively scan subdirectories inside the selected folder.")
+          .addToggle((toggle) =>
+            toggle.setValue(settings.autoRotate.includeSubfolders).onChange(async (val) => {
+              settings.autoRotate.includeSubfolders = val;
+              await this.plugin.saveSettings();
+              await this.plugin.refreshAllWindows("current");
+              this.display();
+            })
+          );
+      } else {
+        new Setting(containerEl)
+          .setName("Import external folder")
+          .setDesc("Select any folder on your computer to import its images/videos.")
+          .addButton((btn) =>
+            btn
+              .setIcon("folder")
+              .setButtonText("Select folder")
+              .setCta()
+              .onClick(async (evt) => {
+                const doc = evt.currentTarget.ownerDocument;
+                const files = await pickExternalFolderFiles(doc);
+                if (!files || files.length === 0) return;
+                settings.slots = settings.slots.slice(0, 10);
+                let added = 0;
+                for (const file of files) {
+                  const imported = await importExternalFileToPlugin(
+                    this.plugin,
+                    file,
+                    "autoRotate"
+                  );
+                  if (imported) {
+                    settings.slots.push(
+                      createWallpaperSlot(settings.slots.length, {
+                        path: imported.path,
+                        sourceType: imported.sourceType,
+                        mediaType: imported.mediaType,
+                      })
+                    );
+                    added++;
+                  }
+                }
+                new Notice(`Imported ${added} wallpapers.`);
+                await this.plugin.saveSettings();
+                await this.plugin.refreshAllWindows("current");
+                this.display();
+              })
+          )
+          .addButton((btn) =>
+            btn.setButtonText("Add file").onClick(async (evt) => {
+              const doc = evt.currentTarget.ownerDocument;
+              const file = await pickSingleExternalFile(doc);
+              if (!file) return;
+              const imported = await importExternalFileToPlugin(this.plugin, file, "autoRotate");
+              if (!imported) return;
+              settings.slots.push(
+                createWallpaperSlot(settings.slots.length, {
+                  path: imported.path,
+                  sourceType: imported.sourceType,
+                  mediaType: imported.mediaType,
+                })
+              );
+              await this.plugin.saveSettings();
+              await this.plugin.refreshAllWindows("current");
+              this.display();
+            })
+          );
+
+        const importedItems = settings.slots.slice(10);
+        importedItems.forEach((slot, offset) => {
+          const realIdx = 10 + offset;
+          new Setting(containerEl)
+            .setName(getBasename(slot.path) || `Wallpaper #${offset + 1}`)
+            .setDesc(slot.path)
+            .addExtraButton((btn) =>
+              btn
+                .setIcon("trash")
+                .setTooltip("Remove from rotation")
+                .onClick(async () => {
+                  settings.slots.splice(realIdx, 1);
+                  settings.slots = settings.slots.map((s, idx) => ({ ...s, index: idx }));
+                  await this.plugin.saveSettings();
+                  this.display();
+                })
+            );
+        });
+      }
+
+      new Setting(containerEl)
+        .setName("Shuffle order")
+        .setDesc("Pick a random wallpaper on each rotation instead of sequential order.")
+        .addToggle((toggle) =>
+          toggle.setValue(settings.autoRotate.shuffle).onChange(async (val) => {
+            settings.autoRotate.shuffle = val;
+            await this.plugin.saveSettings();
+          })
+        );
+
+      new Setting(containerEl)
+        .setName("Switch wallpaper on note open")
+        .setDesc("Automatically switch to a new wallpaper whenever you open another file.")
+        .addToggle((toggle) =>
+          toggle.setValue(settings.autoRotate.changeOnNoteOpen).onChange(async (val) => {
+            settings.autoRotate.changeOnNoteOpen = val;
+            await this.plugin.saveSettings();
+          })
+        );
+
+      new Setting(containerEl)
+        .setName("Rotation interval")
+        .setDesc("How often the wallpaper switches automatically.")
+        .addDropdown((dd) =>
+          dd
+            .addOptions(WALLPAPER_INTERVALS)
+            .setValue(
+              settings.autoRotate.isCustomInterval
+                ? "custom"
+                : settings.autoRotate.intervalCheckTime
+            )
+            .onChange(async (val) => {
+              if (val === "custom") {
+                settings.autoRotate.isCustomInterval = true;
+              } else {
+                settings.autoRotate.isCustomInterval = false;
+                settings.autoRotate.intervalCheckTime = val;
+                this.plugin.restartScheduleTimer();
+              }
+              await this.plugin.saveSettings();
+              this.display();
+            })
+        );
+
+      if (settings.autoRotate.isCustomInterval) {
+        let draftTime = settings.autoRotate.intervalCheckTime || "00:30";
+        new Setting(containerEl)
+          .setName("Custom interval (HH:MM)")
+          .setDesc("Example: 00:15 for 15 minutes, or 01:30 for 1 hour 30 minutes.")
+          .addText((txt) =>
+            txt
+              .setPlaceholder("00:30")
+              .setValue(draftTime)
+              .onChange((val) => {
+                draftTime = val.trim();
+              })
+          )
+          .addButton((btn) =>
+            btn
+              .setButtonText("Save interval")
+              .setCta()
+              .onClick(async () => {
+                if (!isValidTimeFormat(draftTime)) {
+                  new Notice("Invalid format. Use HH:MM (e.g. 00:25).");
+                  return;
+                }
+                settings.autoRotate.intervalCheckTime = draftTime;
+                await this.plugin.saveSettings();
+                this.plugin.restartScheduleTimer();
+                new Notice(`Interval updated to ${draftTime}.`);
+              })
+          );
+      }
+    } else if (settings.scheduleMode === "day-night") {
+      this.renderSlotAssigner(containerEl, 1, "Day Wallpaper", "dayNight");
+      this.renderSlotAssigner(containerEl, 2, "Night Wallpaper", "dayNight");
+
+      let dayDraft = settings.dayNight.dayStartTime;
+      let nightDraft = settings.dayNight.nightStartTime;
+      new Setting(containerEl)
+        .setName("Day & Night start times (HH:MM)")
+        .setDesc("First input: Day start · Second input: Night start.")
+        .addText((t) =>
+          t
+            .setPlaceholder("08:00")
+            .setValue(dayDraft)
+            .onChange((v) => (dayDraft = v.trim()))
+        )
+        .addText((t) =>
+          t
+            .setPlaceholder("20:00")
+            .setValue(nightDraft)
+            .onChange((v) => (nightDraft = v.trim()))
+        )
+        .addButton((btn) =>
+          btn
+            .setButtonText("Apply")
+            .setCta()
+            .onClick(async () => {
+              if (!isValidTimeFormat(dayDraft) || !isValidTimeFormat(nightDraft)) {
+                new Notice("Use HH:MM format (e.g. 08:00 and 20:00).");
+                return;
+              }
+              settings.dayNight.dayStartTime = dayDraft;
+              settings.dayNight.nightStartTime = nightDraft;
+              await this.plugin.saveSettings();
+              this.plugin.restartScheduleTimer();
+              await this.plugin.refreshAllWindows("current");
+              new Notice("Day/Night schedule applied.");
+            })
+        );
+    } else if (settings.scheduleMode === "weekly") {
+      for (const day of DAYS_OF_WEEK) {
+        this.renderSlotAssigner(containerEl, day.slotIndex, `${day.label} Wallpaper`, "weekly");
+      }
+    }
+
+    if (settings.scheduleMode === "day-night" || settings.scheduleMode === "weekly") {
+      new Setting(containerEl)
+        .setName("Schedule preview")
+        .setDesc("Temporarily preview a specific scheduled slot.")
+        .addDropdown((dd) =>
+          dd
+            .addOptions(SCHEDULE_PREVIEW_OPTIONS)
+            .setValue(settings.previewSlot || "off")
+            .onChange(async (val) => {
+              settings.previewSlot = val;
+              await this.plugin.saveSettings();
+              await this.plugin.refreshAllWindows("current");
+            })
+        );
+    }
+  }
+
+  renderSlotAssigner(containerEl, slotIndex, title, subfolder) {
+    const slot = this.plugin.settings.slots[slotIndex];
+    const currentDesc = slot?.path ? getBasename(slot.path) : "Not assigned";
+
+    new Setting(containerEl)
+      .setName(title)
+      .setDesc(`Current: ${currentDesc}`)
+      .addText((txt) =>
+        txt
+          .setPlaceholder("Vault path (e.g. Assets/Backgrounds/wall.png)")
+          .setValue(slot?.sourceType === "vault" ? slot.path : "")
+          .onChange(async (val) => {
+            const clean = val.trim();
+            this.plugin.settings.slots[slotIndex] = {
+              ...slot,
+              path: clean,
+              sourceType: "vault",
+              mediaType: detectMediaType(clean),
+            };
+            await this.plugin.saveSettings();
+            await this.plugin.refreshAllWindows("current");
+          })
+      )
+      .addButton((btn) =>
+        btn
+          .setIcon("folder-open")
+          .setTooltip("Import external file")
+          .onClick(async (evt) => {
+            const doc = evt.currentTarget.ownerDocument;
+            const file = await pickSingleExternalFile(doc);
+            if (!file) return;
+            const imported = await importExternalFileToPlugin(this.plugin, file, subfolder);
+            if (!imported) return;
+            this.plugin.settings.slots[slotIndex] = {
+              ...slot,
+              path: imported.path,
+              sourceType: imported.sourceType,
+              mediaType: imported.mediaType,
+            };
+            this.plugin.settings.history = recordHistory(
+              this.plugin.settings.history,
+              imported
+            );
+            await this.plugin.saveSettings();
+            await this.plugin.refreshAllWindows("current");
+            this.display();
+          })
+      )
+      .addExtraButton((btn) =>
+        btn
+          .setIcon("check-circle")
+          .setTooltip("Verify file")
+          .onClick(async () => {
+            const ok = await checkSlotExists(this.app, this.plugin.settings.slots[slotIndex]);
+            new Notice(ok ? `${title}: File verified.` : `${title}: File not found.`);
+          })
+      );
+  }
+
+  renderReadabilityTab(containerEl) {
+    const { settings } = this.plugin;
+
+    new Setting(containerEl)
+      .setName("Translucent Settings modal (live preview)")
+      .setDesc(
+        "Makes this Settings window semi-transparent so you can preview changes to notes, PDFs, and sidebars behind it in real time."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(settings.translucentSettingsModal ?? true).onChange(async (val) => {
+          settings.translucentSettingsModal = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshStylesOnly();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Safe mode: Keep PDFs, images, tables & code blocks 100% opaque")
+      .setDesc(
+        "Enabled: PDF pages, embedded images, and code blocks stay solid on top of the background. Disabled: they become translucent so the wallpaper shows through."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(settings.solidEmbeddedMedia).onChange(async (val) => {
+          settings.solidEmbeddedMedia = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshStylesOnly();
+          this.display();
+        })
+      );
+
+    if (!settings.solidEmbeddedMedia) {
+      this.addSliderWithReset(containerEl, {
+        name: "Opacity of PDFs, images & code blocks",
+        desc: "Lower values let more of the wallpaper show through PDF pages and embedded images.",
+        min: 15,
+        max: 95,
+        step: 1,
+        unit: "%",
+        getValue: () => settings.embedOpacity ?? 68,
+        defaultValue: 68,
+        onChange: async (val) => {
+          settings.embedOpacity = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+    }
+
+    new Setting(containerEl)
+      .setName("Text readability mode")
+      .setDesc("Improves contrast when reading or typing over bright or detailed areas.")
+      .addDropdown((dd) =>
+        dd
+          .addOption("text-halo", "Subtle text halo (Recommended)")
+          .addOption("glass-card", "Frosted glass card around note column")
+          .addOption("soft-tint", "Soft tint across note pane")
+          .addOption("none", "None (100% transparent)")
+          .setValue(settings.readabilityMode)
+          .onChange(async (val) => {
+            settings.readabilityMode = val;
+            await this.plugin.saveSettings();
+            await this.plugin.refreshStylesOnly();
+            this.display();
+          })
+      );
+
+    if (settings.readabilityMode === "glass-card" || settings.readabilityMode === "soft-tint") {
+      this.addSliderWithReset(containerEl, {
+        name: "Reading surface opacity",
+        desc: "How solid the card or pane tint is behind your text (lower = more transparent).",
+        min: 10,
+        max: 95,
+        step: 1,
+        unit: "%",
+        getValue: () => settings.glassCardOpacity ?? 65,
+        defaultValue: 65,
+        onChange: async (val) => {
+          settings.glassCardOpacity = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+
+      this.addSliderWithReset(containerEl, {
+        name: "Reading surface backdrop blur",
+        desc: "Frosted glass blur behind the note text.",
+        min: 0,
+        max: 24,
+        step: 1,
+        unit: "px",
+        getValue: () => settings.glassCardBlur ?? 6,
+        defaultValue: 6,
+        onChange: async (val) => {
+          settings.glassCardBlur = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+    }
+
+    new Setting(containerEl)
+      .setName("Translucent sidebars, tab bar & status bar")
+      .setDesc(
+        "Applies a single-layer frosted glass effect to left/right sidebars, ribbon, tab header, and status bar."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(settings.translucentSidebars).onChange(async (val) => {
+          settings.translucentSidebars = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshStylesOnly();
+          this.display();
+        })
+      );
+
+    if (settings.translucentSidebars) {
+      this.addSliderWithReset(containerEl, {
+        name: "Sidebar opacity",
+        desc: "0% = fully transparent · 35% = subtle glass · 85% = nearly solid.",
+        min: 0,
+        max: 95,
+        step: 1,
+        unit: "%",
+        getValue: () => settings.sidebarOpacity ?? 35,
+        defaultValue: 35,
+        onChange: async (val) => {
+          settings.sidebarOpacity = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+
+      this.addSliderWithReset(containerEl, {
+        name: "Sidebar backdrop blur",
+        desc: "Frosted glass blur applied behind sidebars.",
+        min: 0,
+        max: 24,
+        step: 1,
+        unit: "px",
+        getValue: () => settings.sidebarBlur ?? 6,
+        defaultValue: 6,
+        onChange: async (val) => {
+          settings.sidebarBlur = val;
+          this.plugin.debouncedSave();
+          await this.plugin.refreshStylesOnly();
+        },
+      });
+    }
+
+    let pickerRef = null;
+    new Setting(containerEl)
+      .setName("Custom base color behind wallpaper")
+      .setDesc(
+        "Optional: set #000000 to match pure black images, or reset to use your theme's native background."
+      )
+      .addColorPicker((picker) => {
+        pickerRef = picker;
+        picker
+          .setValue(settings.customBaseColor || "#1e1e1e")
+          .onChange(async (val) => {
+            settings.customBaseColor = val;
+            await this.plugin.saveSettings();
+            await this.plugin.refreshStylesOnly();
+          });
+      })
+      .addExtraButton((btn) =>
+        btn
+          .setIcon("rotate-ccw")
+          .setTooltip("Use native theme color")
+          .onClick(async () => {
+            settings.customBaseColor = "";
+            if (pickerRef) pickerRef.setValue("#1e1e1e");
+            await this.plugin.saveSettings();
+            await this.plugin.refreshStylesOnly();
+          })
+      );
+
+    new Setting(containerEl).setName("Modal windows").setHeading();
+
+    new Setting(containerEl)
+      .setName("Modal backdrop effect")
+      .setDesc("Backdrop style behind command palette and modal dialogs.")
+      .addDropdown((dd) =>
+        dd
+          .addOption("blur+dim", "Blur + Dim")
+          .addOption("blur", "Blur only")
+          .addOption("dim", "Dim only")
+          .addOption("none", "None (transparent)")
+          .setValue(settings.modalStyle.effect)
+          .onChange(async (val) => {
+            settings.modalStyle.effect = val;
+            await this.plugin.saveSettings();
+            await this.plugin.refreshStylesOnly();
+            this.display();
+          })
+      );
+
+    if (settings.modalStyle.effect !== "none") {
+      if (settings.modalStyle.effect.includes("blur")) {
+        this.addSliderWithReset(containerEl, {
+          name: "Modal backdrop blur",
+          desc: "Blur intensity behind modal dialogs.",
+          min: 0,
+          max: 24,
+          step: 1,
+          unit: "px",
+          getValue: () => settings.modalStyle.blurRadius ?? 6,
+          defaultValue: 6,
+          onChange: async (val) => {
+            settings.modalStyle.blurRadius = val;
+            this.plugin.debouncedSave();
+            await this.plugin.refreshStylesOnly();
+          },
+        });
+      }
+      if (settings.modalStyle.effect.includes("dim")) {
+        this.addSliderWithReset(containerEl, {
+          name: "Modal backdrop dim",
+          desc: "How dark the backdrop becomes behind modal dialogs.",
+          min: 0,
+          max: 95,
+          step: 5,
+          unit: "%",
+          getValue: () => Math.round((settings.modalStyle.dimOpacity ?? 0.45) * 100),
+          defaultValue: 45,
+          onChange: async (val) => {
+            settings.modalStyle.dimOpacity = val / 100;
+            this.plugin.debouncedSave();
+            await this.plugin.refreshStylesOnly();
+          },
+        });
+      }
+    }
+
+    new Setting(containerEl)
+      .setName("Extra CSS variables (Advanced)")
+      .setDesc("Optional: force specific theme CSS variables (e.g. --col-pr-background) to transparent.")
+      .addButton((btn) =>
+        btn.setButtonText("Add variable").onClick(async () => {
+          settings.customTransparentVars.push({ attribute: "" });
+          await this.plugin.saveSettings();
+          this.display();
+        })
+      );
+
+    if (settings.customTransparentVars.length > 0) {
+      const table = containerEl.createEl("table", { cls: "better-bg-var-table" });
+      settings.customTransparentVars.forEach((entry, idx) => {
+        const row = table.createEl("tr");
+        const cellInput = row.createEl("td");
+        new Setting(cellInput).addText((txt) =>
+          txt
+            .setPlaceholder("--my-css-var")
+            .setValue(entry.attribute)
+            .onChange(async (val) => {
+              const trimmed = val.trim();
+              settings.customTransparentVars[idx].attribute = trimmed;
+              await this.plugin.saveSettings();
+              await this.plugin.refreshStylesOnly();
+            })
+        );
+        const cellDel = row.createEl("td", { cls: "better-bg-var-del-cell" });
+        new Setting(cellDel).addExtraButton((btn) =>
+          btn.setIcon("trash").onClick(async () => {
+            for (const win of this.plugin.windows) {
+              const attr = settings.customTransparentVars[idx]?.attribute?.trim();
+              if (attr) win.document.body?.style.removeProperty(attr);
+            }
+            settings.customTransparentVars.splice(idx, 1);
+            await this.plugin.saveSettings();
+            await this.plugin.refreshStylesOnly();
+            this.display();
+          })
+        );
+      });
+    }
+  }
+
+  renderHistoryTab(containerEl) {
+    const { settings } = this.plugin;
+    if (!settings.history || settings.history.length === 0) {
+      containerEl.createEl("p", {
+        cls: "better-bg-muted-note",
+        text: "No recent wallpapers yet. As you rotate or select wallpapers, they will appear here for quick one-click switching.",
+      });
+      return;
+    }
+
+    for (const item of settings.history) {
+      new Setting(containerEl)
+        .setName(item.fileName || getBasename(item.path))
+        .setDesc(`${item.sourceType === "vault" ? "Vault" : "Imported"}: ${item.path}`)
+        .addButton((btn) =>
+          btn.setButtonText("Use now").onClick(async () => {
+            settings.slots[0] = {
+              ...settings.slots[0],
+              path: item.path,
+              sourceType: item.sourceType,
+              mediaType: item.mediaType,
+            };
+            settings.currentWallpaper = { ...settings.slots[0] };
+            await this.plugin.saveSettings();
+            await this.plugin.applySpecificSlot(settings.currentWallpaper);
+            this.display();
+          })
+        );
+    }
+  }
+}
