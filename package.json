@@ -1,6 +1,6 @@
 {
   "name": "obsidian-better-background",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Dynamic wallpapers (images, GIFs & videos) rendered cleanly behind Obsidian notes, PDFs, and images.",
   "main": "main.js",
   "scripts": {
