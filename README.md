@@ -2,6 +2,31 @@
 
 Render dynamic wallpapers (PNG, JPG, WebP, AVIF, animated GIFs, and MP4/WebM videos) cleanly **behind** your Obsidian notes, PDFs, and embedded images — with auto-rotation, schedules, blend modes, and readability controls.
 
+## Showcase
+
+### 1. Midnight Study — Crisp Text & 100% Solid White PDF Protection
+Embedded PDFs and code blocks stay completely opaque and readable while the wallpaper renders cleanly behind your notes.
+
+![Midnight Study with Solid PDF Protection](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/midnight-study-pdf.png)
+
+### 2. Aurora Glass — Frosted Glass Card & Translucent Sidebars
+Bring vivid wallpapers across the entire workspace (including the file explorer sidebar) while keeping tables, callouts, and code effortless to read inside a frosted glass card.
+
+![Aurora Glass Card and Translucent Sidebars](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/aurora-glass.png)
+
+### 3. Botanical Light — Clean Paper Light Mode
+Works seamlessly with Light themes too — subtle edge artwork frames your writing without sacrificing contrast.
+
+![Botanical Light Mode](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/botanical-light.png)
+
+## Recommended Presets
+
+| Preset | Theme | Render Mode | Opacity / Blur | Readability Mode | Sidebars & Media |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Midnight Study** | Dark | Behind content | `38%` / `0px` | Subtle text halo | Solid PDFs & embeds (`ON`), Translucent sidebars (`OFF`) |
+| **Aurora Glass** | Dark | Behind content | `54%` / `2px` | Frosted glass card (`64%` opacity, `10px` blur) | Translucent sidebars (`ON`, `34%` opacity, `8px` blur) |
+| **Botanical Light** | Light | Behind content | `65%` / `0px` | None | Solid PDFs & embeds (`ON`), Translucent sidebars (`ON`, `42%` opacity, `6px` blur) |
+
 ## Why Better Live Background?
 
 Traditional background plugins often render the wallpaper *on top* of your workspace (`z-index > 0`) or override `--background-primary` globally, which washes out text, bleeds over embedded PDF pages, and breaks menus/popovers.
