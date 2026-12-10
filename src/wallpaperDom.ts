@@ -11,6 +11,85 @@ const DYNAMIC_STYLE_ID = "better-bg-dynamic-styles";
 
 type MediaElement = HTMLImageElement | HTMLVideoElement;
 
+const mountGenerationByDoc = new WeakMap<Document, number>();
+const inFlightMountsByDoc = new WeakMap<Document, number>();
+const mediaOwnerGen = new WeakMap<MediaElement, number>();
+const pendingRemovalTimers = new WeakMap<MediaElement, { win: Window; timerId: number }>();
+
+function getDocWindow(doc: Document | null | undefined): Window {
+  return doc?.defaultView ?? window;
+}
+
+function cancelMediaRemoval(el: MediaElement): void {
+  const pending = pendingRemovalTimers.get(el);
+  if (!pending) return;
+  pending.win.clearTimeout(pending.timerId);
+  pendingRemovalTimers.delete(el);
+}
+
+function disposeMediaElement(el: MediaElement): void {
+  cancelMediaRemoval(el);
+  if (el instanceof HTMLVideoElement) {
+    el.pause();
+    el.removeAttribute("src");
+  }
+  el.remove();
+}
+
+function scheduleMediaRemoval(docWin: Window, el: MediaElement, delayMs: number): void {
+  cancelMediaRemoval(el);
+  if (delayMs <= 0) {
+    disposeMediaElement(el);
+    return;
+  }
+  const timerId = docWin.setTimeout(() => {
+    pendingRemovalTimers.delete(el);
+    if (el.classList.contains("better-bg-media-visible")) return;
+    disposeMediaElement(el);
+  }, delayMs);
+  pendingRemovalTimers.set(el, { win: docWin, timerId });
+}
+
+function waitForNextFrame(doc: Document, fallbackMs = 120): Promise<void> {
+  if (doc.hidden) return Promise.resolve();
+  const docWin = getDocWindow(doc);
+  if (typeof docWin.requestAnimationFrame !== "function") {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let rafId = 0;
+    let timerId = 0;
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      docWin.clearTimeout(timerId);
+      if (typeof docWin.cancelAnimationFrame === "function" && rafId !== 0) {
+        docWin.cancelAnimationFrame(rafId);
+      }
+      resolve();
+    };
+
+    timerId = docWin.setTimeout(finish, fallbackMs);
+    rafId = docWin.requestAnimationFrame(() => finish());
+  });
+}
+
+function isMediaBroken(el: MediaElement): boolean {
+  if (el instanceof HTMLImageElement) {
+    return el.complete && el.naturalWidth === 0;
+  }
+  if (el instanceof HTMLVideoElement) {
+    return el.error !== null;
+  }
+  return false;
+}
+
+export function isMountInProgress(doc: Document): boolean {
+  return (inFlightMountsByDoc.get(doc) ?? 0) > 0;
+}
+
 export function waitForMediaReady(
   element: MediaElement,
   timeoutMs = 2500
@@ -25,14 +104,26 @@ export function waitForMediaReady(
     }
   }
 
-  return Promise.race([
-    new Promise<void>((resolve) => {
-      const eventName = element instanceof HTMLImageElement ? "load" : "loadedmetadata";
-      element.addEventListener(eventName, () => resolve(), { once: true });
-      element.addEventListener("error", () => resolve(), { once: true });
-    }),
-    new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
-  ]);
+  const docWin = getDocWindow(element.ownerDocument);
+  const eventName = element instanceof HTMLImageElement ? "load" : "loadedmetadata";
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let timerId = 0;
+
+    const cleanup = (): void => {
+      if (settled) return;
+      settled = true;
+      docWin.clearTimeout(timerId);
+      element.removeEventListener(eventName, cleanup);
+      element.removeEventListener("error", cleanup);
+      resolve();
+    };
+
+    element.addEventListener(eventName, cleanup, { once: true });
+    element.addEventListener("error", cleanup, { once: true });
+    timerId = docWin.setTimeout(cleanup, timeoutMs);
+  });
 }
 
 export function computeEffectiveStyle(
@@ -253,8 +344,9 @@ export function applyMediaGeometry(
     return;
   }
 
-  const containerWidth = container.clientWidth || window.innerWidth || 1920;
-  const containerHeight = container.clientHeight || window.innerHeight || 1080;
+  const docWin = getDocWindow(container.ownerDocument);
+  const containerWidth = container.clientWidth || docWin.innerWidth || 1920;
+  const containerHeight = container.clientHeight || docWin.innerHeight || 1080;
   const naturalWidth =
     (mediaEl instanceof HTMLImageElement ? mediaEl.naturalWidth : mediaEl.videoWidth) ||
     containerWidth;
@@ -321,63 +413,131 @@ export async function mountOrCrossfadeMedia(
   settings: BetterBackgroundSettings,
   effectiveStyle: WallpaperStyle
 ): Promise<void> {
+  const gen = (mountGenerationByDoc.get(doc) ?? 0) + 1;
+  mountGenerationByDoc.set(doc, gen);
+  const isStale = (): boolean => mountGenerationByDoc.get(doc) !== gen;
+
   applyBodyClassesAndDynamicCss(doc, settings);
 
   if (!settings.enabled || !resourceUrl) {
     const existing = doc.getElementById(CONTAINER_ID);
-    if (existing) existing.classList.add("better-bg-hidden");
+    if (existing) {
+      existing.classList.add("better-bg-hidden");
+      const videos = Array.from(existing.querySelectorAll<HTMLVideoElement>("video.better-bg-media"));
+      for (const video of videos) {
+        video.pause();
+      }
+    }
     return;
   }
 
+  const docWin = getDocWindow(doc);
   const container = ensureContainer(doc, settings, effectiveStyle);
   container.classList.remove("better-bg-hidden");
   const currentMedia = container.querySelector<MediaElement>(".better-bg-media:last-of-type");
 
-  if (currentMedia && currentMedia.dataset.srcUrl === resourceUrl) {
+  if (
+    currentMedia &&
+    currentMedia.dataset.srcUrl === resourceUrl &&
+    !isMediaBroken(currentMedia)
+  ) {
+    mediaOwnerGen.set(currentMedia, gen);
+    cancelMediaRemoval(currentMedia);
+    currentMedia.classList.remove("better-bg-media-hidden");
+    currentMedia.classList.add("better-bg-media-visible");
+
+    const siblings = Array.from(container.querySelectorAll<MediaElement>(".better-bg-media"));
+    for (const el of siblings) {
+      if (el !== currentMedia) {
+        disposeMediaElement(el);
+      }
+    }
+
     if (currentMedia instanceof HTMLVideoElement) {
       currentMedia.playbackRate = effectiveStyle.playbackSpeed ?? 1;
+      if (doc.hidden && settings.pauseVideoWhenHidden) {
+        currentMedia.pause();
+      } else if (currentMedia.paused) {
+        currentMedia.play().catch(() => {});
+      }
     }
     applyMediaGeometry(currentMedia, container, effectiveStyle);
     return;
   }
 
+  inFlightMountsByDoc.set(doc, (inFlightMountsByDoc.get(doc) ?? 0) + 1);
   const newMedia = createMediaDomElement(doc, resourceUrl, mediaType, effectiveStyle);
-  const durationMs = Math.max(0, settings.transitionDurationMs ?? 700);
-  const transitionValue = durationMs > 0 ? `opacity ${durationMs}ms ease-in-out` : "none";
+  mediaOwnerGen.set(newMedia, gen);
 
-  newMedia.classList.add("better-bg-media-hidden");
-  newMedia.setCssStyles({ transition: transitionValue });
-  container.appendChild(newMedia);
+  try {
+    const durationMs = Math.max(0, settings.transitionDurationMs ?? 700);
+    const shouldAnimate = !doc.hidden && durationMs > 0;
+    const transitionValue = shouldAnimate ? `opacity ${durationMs}ms ease-in-out` : "none";
 
-  await waitForMediaReady(newMedia);
-  applyMediaGeometry(newMedia, container, effectiveStyle);
+    newMedia.classList.add("better-bg-media-hidden");
+    newMedia.setCssStyles({ transition: transitionValue });
+    container.appendChild(newMedia);
 
-  if (newMedia instanceof HTMLVideoElement) {
-    newMedia.play().catch(() => {});
-  }
-
-  await new Promise<number>((resolve) => window.requestAnimationFrame(resolve));
-  newMedia.classList.remove("better-bg-media-hidden");
-  newMedia.classList.add("better-bg-media-visible");
-
-  const allMedias = Array.from(container.querySelectorAll<MediaElement>(".better-bg-media"));
-  for (const oldEl of allMedias) {
-    if (oldEl === newMedia) continue;
-    oldEl.setCssStyles({ transition: transitionValue });
-    oldEl.classList.remove("better-bg-media-visible");
-    oldEl.classList.add("better-bg-media-hidden");
-    window.setTimeout(() => {
-      if (oldEl instanceof HTMLVideoElement) {
-        oldEl.pause();
-        oldEl.removeAttribute("src");
+    await waitForMediaReady(newMedia);
+    if (isStale()) {
+      if (mediaOwnerGen.get(newMedia) === gen) {
+        disposeMediaElement(newMedia);
       }
-      oldEl.remove();
-    }, durationMs + 150);
+      return;
+    }
+
+    applyMediaGeometry(newMedia, container, effectiveStyle);
+
+    if (newMedia instanceof HTMLVideoElement) {
+      if (doc.hidden && settings.pauseVideoWhenHidden) {
+        newMedia.pause();
+      } else {
+        newMedia.play().catch(() => {});
+      }
+    }
+
+    if (!doc.hidden && durationMs > 0) {
+      await waitForNextFrame(doc);
+      if (isStale()) {
+        if (mediaOwnerGen.get(newMedia) === gen) {
+          disposeMediaElement(newMedia);
+        }
+        return;
+      }
+    }
+
+    cancelMediaRemoval(newMedia);
+    newMedia.classList.remove("better-bg-media-hidden");
+    newMedia.classList.add("better-bg-media-visible");
+
+    const animateOut = !doc.hidden && durationMs > 0;
+    const allMedias = Array.from(container.querySelectorAll<MediaElement>(".better-bg-media"));
+    for (const oldEl of allMedias) {
+      if (oldEl === newMedia) continue;
+      if (!animateOut) {
+        disposeMediaElement(oldEl);
+      } else {
+        oldEl.setCssStyles({ transition: `opacity ${durationMs}ms ease-in-out` });
+        oldEl.classList.remove("better-bg-media-visible");
+        oldEl.classList.add("better-bg-media-hidden");
+        scheduleMediaRemoval(docWin, oldEl, durationMs + 150);
+      }
+    }
+  } finally {
+    inFlightMountsByDoc.set(doc, Math.max(0, (inFlightMountsByDoc.get(doc) ?? 1) - 1));
   }
 }
 
 export function cleanupWindowDom(doc: Document): void {
-  doc.getElementById(CONTAINER_ID)?.remove();
+  mountGenerationByDoc.set(doc, (mountGenerationByDoc.get(doc) ?? 0) + 1);
+  const container = doc.getElementById(CONTAINER_ID);
+  if (container) {
+    const medias = Array.from(container.querySelectorAll<MediaElement>(".better-bg-media"));
+    for (const el of medias) {
+      disposeMediaElement(el);
+    }
+    container.remove();
+  }
   doc.getElementById(DYNAMIC_STYLE_ID)?.remove();
   doc.documentElement?.style.removeProperty("background-color");
   if (doc.body) {

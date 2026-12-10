@@ -96,7 +96,7 @@ export function createWallpaperSlot(
 }
 
 export const DEFAULT_SETTINGS: BetterBackgroundSettings = {
-  version: "1.0.3",
+  version: "1.0.4",
   enabled: true,
   showRibbonIcon: true,
   renderMode: "behind-content",

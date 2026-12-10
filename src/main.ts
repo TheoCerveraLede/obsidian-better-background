@@ -19,6 +19,7 @@ import {
   applyMediaGeometry,
   cleanupWindowDom,
   computeEffectiveStyle,
+  isMountInProgress,
   mountOrCrossfadeMedia,
   updateContainerStyles,
 } from "./wallpaperDom";
@@ -26,14 +27,17 @@ import {
 interface WindowListeners {
   onResize: () => void;
   onVisibilityChange: () => void;
+  onFocus: () => void;
 }
 
 export default class BetterLiveBackgroundPlugin extends Plugin {
   settings: BetterBackgroundSettings;
   windows: Set<Window>;
   scheduleTimerId: number | null;
+  pendingScheduleStep: StepMode | null;
   ribbonIconEl: HTMLElement | null;
   windowListeners: Map<Window, WindowListeners>;
+  windowRefreshSeq: WeakMap<Window, number>;
   debouncedSave: () => void;
 
   constructor(app: App, manifest: PluginManifest) {
@@ -41,8 +45,10 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.settings = structuredClone(DEFAULT_SETTINGS);
     this.windows = new Set<Window>();
     this.scheduleTimerId = null;
+    this.pendingScheduleStep = null;
     this.ribbonIconEl = null;
     this.windowListeners = new Map<Window, WindowListeners>();
+    this.windowRefreshSeq = new WeakMap<Window, number>();
 
     this.debouncedSave = debounce(() => {
       void this.saveSettings();
@@ -104,6 +110,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
 
   onunload(): void {
     this.stopScheduleTimer();
+    this.pendingScheduleStep = null;
     for (const win of this.windows) {
       this.detachWindowListeners(win);
       cleanupWindowDom(win.document);
@@ -116,11 +123,74 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
   }
 
   collectOpenWindows(): void {
+    for (const win of Array.from(this.windows)) {
+      if (win !== window && win.closed) {
+        this.detachWindowListeners(win);
+        this.windows.delete(win);
+      }
+    }
     this.windows.add(window);
     this.app.workspace.iterateAllLeaves((leaf) => {
       const win = leaf.view?.containerEl?.ownerDocument?.defaultView;
-      if (win) this.windows.add(win);
+      if (win && !win.closed) this.windows.add(win);
     });
+  }
+
+  areAllWindowsHidden(): boolean {
+    this.collectOpenWindows();
+    if (this.windows.size === 0) {
+      return document.hidden;
+    }
+    for (const win of this.windows) {
+      if (!win.closed && !win.document.hidden) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  recoverWindowIfNeeded(win: Window): void {
+    if (win.closed || win.document.hidden) return;
+    if (!this.settings.enabled || !this.settings.currentWallpaper?.path) return;
+    if (isMountInProgress(win.document)) return;
+
+    const container = win.document.getElementById("better-bg-container");
+    const media =
+      container?.querySelector<HTMLImageElement | HTMLVideoElement>(
+        ".better-bg-media:last-of-type"
+      ) ?? null;
+
+    const isBrokenOrMissing =
+      !container ||
+      container.classList.contains("better-bg-hidden") ||
+      !media ||
+      media.classList.contains("better-bg-media-hidden") ||
+      (media instanceof HTMLImageElement && media.complete && media.naturalWidth === 0) ||
+      (media instanceof HTMLVideoElement &&
+        (media.error !== null || (media.readyState === 0 && media.networkState === 3)));
+
+    if (isBrokenOrMissing) {
+      void this.refreshWindow(win, this.settings.currentWallpaper);
+    } else if (media instanceof HTMLVideoElement && media.paused) {
+      media.play().catch(() => {});
+    }
+  }
+
+  handleWindowActive(win: Window): void {
+    if (win.closed || win.document.hidden) return;
+    if (
+      this.pendingScheduleStep !== null &&
+      this.settings.enabled &&
+      this.settings.previewSlot === "off"
+    ) {
+      const step = this.pendingScheduleStep;
+      this.pendingScheduleStep = null;
+      void this.refreshAllWindows(step).then(() => {
+        this.debouncedSave();
+      });
+      return;
+    }
+    this.recoverWindowIfNeeded(win);
   }
 
   attachWindowListeners(win: Window): void {
@@ -138,20 +208,29 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     };
 
     const onVisibilityChange = (): void => {
-      if (!this.settings.pauseVideoWhenHidden) return;
-      const container = win.document.getElementById("better-bg-container");
-      const video = container?.querySelector<HTMLVideoElement>("video.better-bg-media");
-      if (!video) return;
       if (win.document.hidden) {
-        video.pause();
-      } else if (this.settings.enabled) {
-        video.play().catch(() => {});
+        if (this.settings.pauseVideoWhenHidden) {
+          const container = win.document.getElementById("better-bg-container");
+          const videos = container
+            ? Array.from(container.querySelectorAll<HTMLVideoElement>("video.better-bg-media"))
+            : [];
+          for (const video of videos) {
+            video.pause();
+          }
+        }
+        return;
       }
+      this.handleWindowActive(win);
+    };
+
+    const onFocus = (): void => {
+      this.handleWindowActive(win);
     };
 
     win.addEventListener("resize", onResize);
     win.document.addEventListener("visibilitychange", onVisibilityChange);
-    this.windowListeners.set(win, { onResize, onVisibilityChange });
+    win.addEventListener("focus", onFocus);
+    this.windowListeners.set(win, { onResize, onVisibilityChange, onFocus });
   }
 
   detachWindowListeners(win: Window): void {
@@ -159,6 +238,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     if (!handlers) return;
     win.removeEventListener("resize", handlers.onResize);
     win.document.removeEventListener("visibilitychange", handlers.onVisibilityChange);
+    win.removeEventListener("focus", handlers.onFocus);
     this.windowListeners.delete(win);
   }
 
@@ -261,6 +341,9 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
   }
 
   async refreshWindow(win: Window, slot: WallpaperSlot | null | undefined): Promise<void> {
+    const seq = (this.windowRefreshSeq.get(win) ?? 0) + 1;
+    this.windowRefreshSeq.set(win, seq);
+
     const doc = win.document;
     const effectiveStyle = computeEffectiveStyle(slot, this.settings);
 
@@ -270,6 +353,8 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     }
 
     const resourceUrl = await resolveSlotResourceUrl(this.app, slot);
+    if (this.windowRefreshSeq.get(win) !== seq || win.closed) return;
+
     await mountOrCrossfadeMedia(
       doc,
       resourceUrl,
@@ -319,6 +404,11 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.scheduleTimerId = window.setInterval(() => {
       if (!this.settings.enabled || this.settings.previewSlot !== "off") return;
       const step: StepMode = mode === "auto-rotate" ? "next" : "current";
+      if (this.areAllWindowsHidden()) {
+        this.pendingScheduleStep = step;
+        return;
+      }
+      this.pendingScheduleStep = null;
       void this.refreshAllWindows(step).then(() => {
         this.debouncedSave();
       });
@@ -326,6 +416,7 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
   }
 
   stopScheduleTimer(): void {
+    this.pendingScheduleStep = null;
     if (this.scheduleTimerId !== null) {
       window.clearInterval(this.scheduleTimerId);
       this.scheduleTimerId = null;

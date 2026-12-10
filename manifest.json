@@ -1,7 +1,7 @@
 {
   "id": "better-live-background",
   "name": "Better Live Background",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "minAppVersion": "1.5.0",
   "description": "Render dynamic wallpapers (images, GIFs, and videos) cleanly behind your notes, PDFs, and images with auto-rotation, schedules, and readability controls.",
   "author": "TheoCerveraLede",
