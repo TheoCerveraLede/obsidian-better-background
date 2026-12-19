@@ -19,7 +19,10 @@ function makeSchedulerPlugin(
       vault: {
         configDir: ".obsidian",
         getAbstractFileByPath: () => null,
+        getAllLoadedFiles: () => [],
+        getFiles: () => [],
         getResourcePath: () => "",
+        on: () => ({ unload: () => {} }),
         adapter: {
           exists: async () => false,
           getResourcePath: () => "",
@@ -30,8 +33,17 @@ function makeSchedulerPlugin(
       },
       workspace: {
         onLayoutReady: () => {},
+        getActiveFile: () => null,
         iterateAllLeaves: () => {},
         on: () => ({ unload: () => {} }),
+      },
+      metadataCache: {
+        getFileCache: () => null,
+        getFirstLinkpathDest: () => null,
+        on: () => ({ unload: () => {} }),
+      },
+      fileManager: {
+        processFrontMatter: async () => {},
       },
     },
     settings: {

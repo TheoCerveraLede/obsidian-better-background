@@ -1,6 +1,9 @@
 // src/constants.ts
 import type {
   BetterBackgroundSettings,
+  ContextRulesSettings,
+  FolderWallpaperRule,
+  NoteWallpaperRule,
   WallpaperSlot,
   WallpaperStyle,
 } from "./types";
@@ -95,8 +98,52 @@ export function createWallpaperSlot(
   };
 }
 
+export const DEFAULT_CONTEXT_RULES: ContextRulesSettings = {
+  enableNoteRules: false,
+  noteRules: [],
+  enableFrontmatter: false,
+  frontmatterProperty: "background",
+  enableFolderRules: false,
+  folderRules: [],
+};
+
+export function createNoteWallpaperRule(
+  overrides: Partial<NoteWallpaperRule> = {}
+): NoteWallpaperRule {
+  const id =
+    overrides.id ??
+    `note-rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  return {
+    id,
+    notePath: "",
+    wallpaperPath: "",
+    sourceType: "vault",
+    mediaType: "image",
+    enabled: true,
+    ...overrides,
+  };
+}
+
+export function createFolderWallpaperRule(
+  overrides: Partial<FolderWallpaperRule> = {}
+): FolderWallpaperRule {
+  const id =
+    overrides.id ??
+    `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  return {
+    id,
+    folderPath: "",
+    includeSubfolders: true,
+    wallpaperPath: "",
+    sourceType: "vault",
+    mediaType: "image",
+    enabled: true,
+    ...overrides,
+  };
+}
+
 export const DEFAULT_SETTINGS: BetterBackgroundSettings = {
-  version: "1.0.4",
+  version: "1.1.0",
   enabled: true,
   showRibbonIcon: true,
   renderMode: "behind-content",
@@ -147,4 +194,9 @@ export const DEFAULT_SETTINGS: BetterBackgroundSettings = {
   slots: Array.from({ length: 10 }, (_, i) => createWallpaperSlot(i)),
   currentWallpaper: createWallpaperSlot(0),
   history: [],
+  contextRules: {
+    ...DEFAULT_CONTEXT_RULES,
+    noteRules: [],
+    folderRules: [],
+  },
 };

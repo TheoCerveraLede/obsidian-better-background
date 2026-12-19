@@ -1,15 +1,32 @@
 // src/main.ts
-import { App, Notice, Plugin, PluginManifest, debounce } from "obsidian";
+import { App, Notice, Plugin, PluginManifest, TFile, TFolder, debounce } from "obsidian";
 import {
+  DEFAULT_CONTEXT_RULES,
   DEFAULT_SETTINGS,
   DEFAULT_WALLPAPER_STYLE,
+  createFolderWallpaperRule,
+  createNoteWallpaperRule,
   createWallpaperSlot,
 } from "./constants";
-import { getBasename, recordHistory, resolveSlotResourceUrl } from "./mediaUtils";
+import {
+  type ContextWallpaperMatch,
+  getParentFolderPath,
+  normalizeFolderPath,
+  resolveContextWallpaper,
+} from "./contextRules";
+import {
+  getBasename,
+  importExternalFileToPlugin,
+  pickSingleExternalFile,
+  recordHistory,
+  resolveSlotResourceUrl,
+} from "./mediaUtils";
 import { intervalToMs, resolveActiveWallpaperSlot } from "./scheduler";
 import { BetterBackgroundSettingTab } from "./settingsTab";
 import type {
   BetterBackgroundSettings,
+  FolderWallpaperRule,
+  NoteWallpaperRule,
   ReadabilityMode,
   StepMode,
   WallpaperSlot,
@@ -38,6 +55,8 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
   ribbonIconEl: HTMLElement | null;
   windowListeners: Map<Window, WindowListeners>;
   windowRefreshSeq: WeakMap<Window, number>;
+  activeContextByWindow: WeakMap<Window, ContextWallpaperMatch | null>;
+  lastActiveFileByWindow: WeakMap<Window, TFile | null>;
   debouncedSave: () => void;
 
   constructor(app: App, manifest: PluginManifest) {
@@ -49,6 +68,8 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.ribbonIconEl = null;
     this.windowListeners = new Map<Window, WindowListeners>();
     this.windowRefreshSeq = new WeakMap<Window, number>();
+    this.activeContextByWindow = new WeakMap<Window, ContextWallpaperMatch | null>();
+    this.lastActiveFileByWindow = new WeakMap<Window, TFile | null>();
 
     this.debouncedSave = debounce(() => {
       void this.saveSettings();
@@ -97,12 +118,125 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("file-open", (file) => {
         if (!file) return;
+        let targetWin: Window = window;
+        this.app.workspace.iterateAllLeaves((leaf) => {
+          const leafFile = this.getLeafFile(leaf);
+          if (leafFile && leafFile.path === file.path) {
+            const win = leaf.view?.containerEl?.ownerDocument?.defaultView;
+            if (win && !win.closed) targetWin = win;
+          }
+        });
+        this.lastActiveFileByWindow.set(targetWin, file);
+
+        const contextMatch = resolveContextWallpaper(this.app, file, this.settings);
         if (
+          !contextMatch &&
           this.settings.enabled &&
           this.settings.scheduleMode === "auto-rotate" &&
           this.settings.autoRotate.changeOnNoteOpen
         ) {
           void this.stepWallpaper("next");
+        } else if (this.settings.enabled) {
+          if (targetWin === window) {
+            void this.refreshAllWindows("current", file);
+          } else {
+            void this.refreshWindow(targetWin, this.settings.currentWallpaper, file);
+          }
+        }
+      })
+    );
+
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", (leaf) => {
+        if (!leaf) return;
+        const leafWin = leaf.view?.containerEl?.ownerDocument?.defaultView ?? window;
+        const leafFile = this.getLeafFile(leaf);
+        const viewType = leaf.view?.getViewType?.() ?? "";
+        const anyContextEnabled =
+          this.settings.contextRules.enableNoteRules ||
+          this.settings.contextRules.enableFrontmatter ||
+          this.settings.contextRules.enableFolderRules;
+
+        if (leafFile) {
+          this.lastActiveFileByWindow.set(leafWin, leafFile);
+          if (this.settings.enabled && anyContextEnabled) {
+            void this.refreshWindow(leafWin, this.settings.currentWallpaper, leafFile);
+          }
+        } else if (viewType === "empty") {
+          this.lastActiveFileByWindow.set(leafWin, null);
+          if (this.settings.enabled && anyContextEnabled) {
+            void this.refreshWindow(leafWin, this.settings.currentWallpaper, null);
+          }
+        }
+      })
+    );
+
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file) => {
+        if (!this.settings.enabled || !this.settings.contextRules.enableFrontmatter) return;
+        this.collectOpenWindows();
+        for (const win of this.windows) {
+          const activeFile = this.getActiveFileForWindow(win);
+          if (activeFile && activeFile.path === file.path) {
+            void this.refreshWindow(win, this.settings.currentWallpaper);
+          }
+        }
+      })
+    );
+
+    this.registerEvent(
+      this.app.vault.on("rename", (file, oldPath) => {
+        const oldNorm = normalizeFolderPath(oldPath);
+        const newNorm = normalizeFolderPath(file.path);
+        let rulesChanged = false;
+
+        if (file instanceof TFile) {
+          for (const rule of this.settings.contextRules.noteRules) {
+            if (normalizeFolderPath(rule.notePath) === oldNorm) {
+              rule.notePath = file.path;
+              rulesChanged = true;
+            }
+          }
+        } else if (file instanceof TFolder) {
+          for (const rule of this.settings.contextRules.folderRules) {
+            const ruleNorm = normalizeFolderPath(rule.folderPath);
+            if (ruleNorm === oldNorm) {
+              rule.folderPath = newNorm;
+              rulesChanged = true;
+            } else if (oldNorm && ruleNorm.startsWith(`${oldNorm}/`)) {
+              rule.folderPath = `${newNorm}${ruleNorm.slice(oldNorm.length)}`;
+              rulesChanged = true;
+            }
+          }
+          for (const rule of this.settings.contextRules.noteRules) {
+            const noteNorm = normalizeFolderPath(rule.notePath);
+            if (oldNorm && noteNorm.startsWith(`${oldNorm}/`)) {
+              rule.notePath = `${newNorm}${noteNorm.slice(oldNorm.length)}`;
+              rulesChanged = true;
+            }
+          }
+        }
+
+        if (rulesChanged) {
+          void this.saveSettings();
+        }
+
+        if (
+          this.settings.enabled &&
+          (rulesChanged ||
+            this.settings.contextRules.enableNoteRules ||
+            this.settings.contextRules.enableFolderRules)
+        ) {
+          this.collectOpenWindows();
+          for (const win of this.windows) {
+            const activeFile = this.getActiveFileForWindow(win);
+            if (
+              rulesChanged ||
+              (file instanceof TFile && activeFile && activeFile.path === file.path)
+            ) {
+              void this.refreshWindow(win, this.settings.currentWallpaper);
+            }
+          }
         }
       })
     );
@@ -149,8 +283,46 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     return true;
   }
 
+  private getLeafFile(leaf: { view?: unknown } | null | undefined): TFile | null {
+    const viewObj = leaf?.view as { file?: unknown } | undefined;
+    return viewObj?.file instanceof TFile ? viewObj.file : null;
+  }
+
+  getActiveFileForWindow(win: Window, explicitFile?: TFile | null): TFile | null {
+    if (explicitFile !== undefined) {
+      this.lastActiveFileByWindow.set(win, explicitFile);
+      return explicitFile;
+    }
+    if (win === window) {
+      const active = this.app.workspace.getActiveFile?.() ?? null;
+      if (active) {
+        this.lastActiveFileByWindow.set(win, active);
+        return active;
+      }
+      return this.lastActiveFileByWindow.get(win) ?? null;
+    }
+    let found: TFile | null = null;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (found) return;
+      const leafWin = leaf.view?.containerEl?.ownerDocument?.defaultView;
+      if (leafWin !== win) return;
+      const f = this.getLeafFile(leaf);
+      if (f) found = f;
+    });
+    if (found) {
+      this.lastActiveFileByWindow.set(win, found);
+      return found;
+    }
+    return this.lastActiveFileByWindow.get(win) ?? null;
+  }
+
+  getActiveContextMatch(win: Window = window): ContextWallpaperMatch | null {
+    return resolveContextWallpaper(this.app, this.getActiveFileForWindow(win), this.settings);
+  }
+
   recoverWindowIfNeeded(win: Window): void {
     if (win.closed || win.document.hidden) return;
+    if (this.activeContextByWindow.get(win)?.hideWallpaper) return;
     if (!this.settings.enabled || !this.settings.currentWallpaper?.path) return;
     if (isMountInProgress(win.document)) return;
 
@@ -202,7 +374,11 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
         ".better-bg-media:last-of-type"
       );
       if (container && media) {
-        const style = computeEffectiveStyle(this.settings.currentWallpaper, this.settings);
+        const ctx = this.activeContextByWindow.get(win);
+        const slot = ctx?.slot ?? this.settings.currentWallpaper;
+        const overrides =
+          ctx?.opacityOverride !== undefined ? { opacity: ctx.opacityOverride } : undefined;
+        const style = computeEffectiveStyle(slot, this.settings, overrides);
         applyMediaGeometry(media, container, style);
       }
     };
@@ -308,6 +484,132 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
         new Notice(`Readability mode: ${this.settings.readabilityMode}`);
       },
     });
+
+    this.addCommand({
+      id: "set-note-wallpaper",
+      name: "Set wallpaper for current note",
+      callback: () => {
+        void (async () => {
+          const activeFile = this.app.workspace.getActiveFile();
+          if (!activeFile) {
+            new Notice("Open a note first to set a per-note wallpaper.");
+            return;
+          }
+          const picked = await pickSingleExternalFile(document);
+          if (!picked) return;
+          const imported = await importExternalFileToPlugin(this, picked, "notes");
+          if (!imported) return;
+
+          const normPath = normalizeFolderPath(activeFile.path);
+          const rules = this.settings.contextRules.noteRules;
+          const existing = rules.find(
+            (r) => normalizeFolderPath(r.notePath) === normPath
+          );
+          if (existing) {
+            existing.wallpaperPath = imported.path;
+            existing.sourceType = imported.sourceType;
+            existing.mediaType = imported.mediaType;
+            existing.enabled = true;
+          } else {
+            rules.push(
+              createNoteWallpaperRule({
+                notePath: activeFile.path,
+                wallpaperPath: imported.path,
+                sourceType: imported.sourceType,
+                mediaType: imported.mediaType,
+                enabled: true,
+              })
+            );
+          }
+          this.settings.contextRules.enableNoteRules = true;
+          await this.saveSettings();
+          await this.refreshAllWindows("current");
+          new Notice(`Note wallpaper set for "${activeFile.basename}".`);
+        })();
+      },
+    });
+
+    this.addCommand({
+      id: "clear-note-wallpaper",
+      name: "Clear wallpaper override from current note",
+      callback: () => {
+        void (async () => {
+          const activeFile = this.app.workspace.getActiveFile();
+          if (!activeFile) {
+            new Notice("Open a note first.");
+            return;
+          }
+
+          const normPath = normalizeFolderPath(activeFile.path);
+          this.settings.contextRules.noteRules = this.settings.contextRules.noteRules.filter(
+            (r) => normalizeFolderPath(r.notePath) !== normPath
+          );
+
+          if (activeFile.extension === "md" && this.settings.contextRules.enableFrontmatter) {
+            const propKey =
+              (this.settings.contextRules.frontmatterProperty || "background").trim() ||
+              "background";
+            await this.app.fileManager.processFrontMatter(
+              activeFile,
+              (fm: Record<string, unknown>) => {
+                delete fm[propKey];
+                delete fm[`${propKey}-opacity`];
+              }
+            );
+          }
+
+          await this.saveSettings();
+          await this.refreshAllWindows("current");
+          new Notice(`Cleared wallpaper override from "${activeFile.basename}".`);
+        })();
+      },
+    });
+
+    this.addCommand({
+      id: "set-folder-wallpaper",
+      name: "Set wallpaper for current note's folder",
+      callback: () => {
+        void (async () => {
+          const activeFile = this.app.workspace.getActiveFile();
+          if (!activeFile) {
+            new Notice("Open a file first to set a folder wallpaper.");
+            return;
+          }
+          const folderPath = getParentFolderPath(activeFile.path);
+          const picked = await pickSingleExternalFile(document);
+          if (!picked) return;
+          const imported = await importExternalFileToPlugin(this, picked, "folders");
+          if (!imported) return;
+
+          const rules = this.settings.contextRules.folderRules;
+          const existing = rules.find(
+            (r) => normalizeFolderPath(r.folderPath) === folderPath
+          );
+          if (existing) {
+            existing.wallpaperPath = imported.path;
+            existing.sourceType = imported.sourceType;
+            existing.mediaType = imported.mediaType;
+            existing.enabled = true;
+          } else {
+            rules.push(
+              createFolderWallpaperRule({
+                folderPath,
+                includeSubfolders: true,
+                wallpaperPath: imported.path,
+                sourceType: imported.sourceType,
+                mediaType: imported.mediaType,
+                enabled: true,
+              })
+            );
+          }
+
+          this.settings.contextRules.enableFolderRules = true;
+          await this.saveSettings();
+          await this.refreshAllWindows("current");
+          new Notice(`Folder wallpaper set for "${folderPath || "/"}".`);
+        })();
+      },
+    });
   }
 
   async stepWallpaper(stepMode: StepMode = "next"): Promise<void> {
@@ -323,7 +625,10 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
     }
   }
 
-  async refreshAllWindows(stepMode: StepMode = "current"): Promise<void> {
+  async refreshAllWindows(
+    stepMode: StepMode = "current",
+    explicitFileForMain?: TFile | null
+  ): Promise<void> {
     this.collectOpenWindows();
     const activeSlot = await resolveActiveWallpaperSlot(this, stepMode);
     if (activeSlot) {
@@ -335,30 +640,74 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
 
     await Promise.all(
       Array.from(this.windows).map((win) =>
-        this.refreshWindow(win, this.settings.currentWallpaper)
+        this.refreshWindow(
+          win,
+          this.settings.currentWallpaper,
+          win === window ? explicitFileForMain : undefined
+        )
       )
     );
   }
 
-  async refreshWindow(win: Window, slot: WallpaperSlot | null | undefined): Promise<void> {
+  async refreshWindow(
+    win: Window,
+    slot: WallpaperSlot | null | undefined,
+    explicitFile?: TFile | null
+  ): Promise<void> {
     const seq = (this.windowRefreshSeq.get(win) ?? 0) + 1;
     this.windowRefreshSeq.set(win, seq);
 
     const doc = win.document;
-    const effectiveStyle = computeEffectiveStyle(slot, this.settings);
+    const activeFile = this.getActiveFileForWindow(win, explicitFile);
+    const contextMatch = resolveContextWallpaper(this.app, activeFile, this.settings);
+    this.activeContextByWindow.set(win, contextMatch);
 
-    if (!this.settings.enabled || !slot || !slot.path) {
+    if (!this.settings.enabled) {
+      const disabledStyle = computeEffectiveStyle(slot, this.settings);
+      await mountOrCrossfadeMedia(doc, null, "image", this.settings, disabledStyle);
+      return;
+    }
+
+    if (contextMatch?.hideWallpaper) {
+      const hideStyle = computeEffectiveStyle(slot, this.settings);
+      await mountOrCrossfadeMedia(doc, null, "image", this.settings, hideStyle);
+      return;
+    }
+
+    let effectiveSlot = contextMatch?.slot ?? slot;
+    let effectiveStyle = computeEffectiveStyle(
+      effectiveSlot,
+      this.settings,
+      contextMatch?.opacityOverride !== undefined
+        ? { opacity: contextMatch.opacityOverride }
+        : undefined
+    );
+
+    if (!effectiveSlot || !effectiveSlot.path) {
       await mountOrCrossfadeMedia(doc, null, "image", this.settings, effectiveStyle);
       return;
     }
 
-    const resourceUrl = await resolveSlotResourceUrl(this.app, slot);
+    let resourceUrl = await resolveSlotResourceUrl(this.app, effectiveSlot);
     if (this.windowRefreshSeq.get(win) !== seq || win.closed) return;
+
+    // Graceful fallback to global/current wallpaper if an override points to a missing file
+    if (contextMatch && !contextMatch.hideWallpaper && !resourceUrl) {
+      this.activeContextByWindow.set(win, null);
+      effectiveSlot = slot;
+      effectiveStyle = computeEffectiveStyle(effectiveSlot, this.settings);
+      if (!effectiveSlot || !effectiveSlot.path) {
+        await mountOrCrossfadeMedia(doc, null, "image", this.settings, effectiveStyle);
+        return;
+      }
+      resourceUrl = await resolveSlotResourceUrl(this.app, effectiveSlot);
+      if (this.windowRefreshSeq.get(win) !== seq || win.closed) return;
+    }
 
     await mountOrCrossfadeMedia(
       doc,
       resourceUrl,
-      slot.mediaType || "image",
+      effectiveSlot.mediaType || "image",
       this.settings,
       effectiveStyle
     );
@@ -366,13 +715,15 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
 
   refreshStylesOnly(): void {
     this.collectOpenWindows();
-    const effectiveStyle = computeEffectiveStyle(
-      this.settings.currentWallpaper,
-      this.settings
-    );
 
     for (const win of this.windows) {
       const doc = win.document;
+      const ctx = this.activeContextByWindow.get(win);
+      const effectiveStyle = computeEffectiveStyle(
+        ctx?.slot ?? this.settings.currentWallpaper,
+        this.settings,
+        ctx?.opacityOverride !== undefined ? { opacity: ctx.opacityOverride } : undefined
+      );
       applyBodyClassesAndDynamicCss(doc, this.settings);
       const container = doc.getElementById("better-bg-container");
       if (container) {
@@ -437,6 +788,31 @@ export default class BetterLiveBackgroundPlugin extends Plugin {
         ...createWallpaperSlot(0),
         ...(raw.currentWallpaper ?? {}),
       };
+      const rawRules = raw.contextRules;
+      merged.contextRules = {
+        ...DEFAULT_CONTEXT_RULES,
+        ...(rawRules ?? {}),
+        noteRules: Array.isArray(rawRules?.noteRules)
+          ? rawRules.noteRules
+              .filter((r): r is NoteWallpaperRule => Boolean(r && typeof r === "object"))
+              .map((r) => createNoteWallpaperRule(r))
+          : [],
+        folderRules: Array.isArray(rawRules?.folderRules)
+          ? rawRules.folderRules
+              .filter((r): r is FolderWallpaperRule => Boolean(r && typeof r === "object"))
+              .map((r) => createFolderWallpaperRule(r))
+          : [],
+      };
+    }
+
+    if (!merged.contextRules || typeof merged.contextRules !== "object") {
+      merged.contextRules = { ...DEFAULT_CONTEXT_RULES, noteRules: [], folderRules: [] };
+    }
+    if (!Array.isArray(merged.contextRules.noteRules)) {
+      merged.contextRules.noteRules = [];
+    }
+    if (!Array.isArray(merged.contextRules.folderRules)) {
+      merged.contextRules.folderRules = [];
     }
 
     if (!Array.isArray(merged.slots) || merged.slots.length < 10) {

@@ -41,6 +41,9 @@ Traditional background plugins often render the wallpaper *on top* of your works
    - **Day & Night** schedule
    - **Weekly** (Monday–Sunday) schedule
    - **Static** single wallpaper
+6. **Per-Note & Per-Folder Wallpapers** *(Optional, disabled by default)*:
+   - Assign dedicated wallpapers (or `"none"` to hide) to specific notes or folders using built-in fuzzy search pickers for notes, folders, and vault media.
+   - Optional per-rule opacity override, automatic path updates when renaming files or folders, and optional YAML frontmatter overrides (`background` / `background-opacity`).
 
 ## Installation
 

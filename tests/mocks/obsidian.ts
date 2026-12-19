@@ -23,7 +23,12 @@ export class TAbstractFile {
   name = "";
 }
 
-export class TFile extends TAbstractFile {}
+export class TFile extends TAbstractFile {
+  basename = "";
+  extension = "";
+  stat?: { size: number };
+  parent?: TFolder | null;
+}
 
 export class TFolder extends TAbstractFile {
   children: TAbstractFile[] = [];
@@ -66,7 +71,10 @@ export interface App {
   vault: {
     configDir: string;
     getAbstractFileByPath(path: string): TAbstractFile | null;
+    getAllLoadedFiles(): TAbstractFile[];
+    getFiles(): TFile[];
     getResourcePath(file: TFile): string;
+    on(event: string, cb: (...args: unknown[]) => void): { unload: () => void };
     adapter: {
       exists(path: string): Promise<boolean>;
       getResourcePath(path: string): string;
@@ -77,8 +85,25 @@ export interface App {
   };
   workspace: {
     onLayoutReady(cb: () => void): void;
-    iterateAllLeaves(cb: (leaf: { view?: { containerEl?: { ownerDocument?: Document } } }) => void): void;
+    getActiveFile(): TFile | null;
+    iterateAllLeaves(
+      cb: (leaf: {
+        view?: {
+          containerEl?: { ownerDocument?: Document };
+          file?: TFile | null;
+          getViewType?: () => string;
+        };
+      }) => void
+    ): void;
     on(event: string, cb: (...args: unknown[]) => void): { unload: () => void };
+  };
+  metadataCache: {
+    getFileCache(file: TFile): { frontmatter?: Record<string, unknown> } | null;
+    getFirstLinkpathDest(linkpath: string, sourcePath: string): TFile | null;
+    on(event: string, cb: (...args: unknown[]) => void): { unload: () => void };
+  };
+  fileManager: {
+    processFrontMatter(file: TFile, fn: (frontmatter: Record<string, unknown>) => void): Promise<void>;
   };
 }
 
@@ -159,4 +184,30 @@ export class Setting {
   setHeading(): this {
     return this;
   }
+}
+
+export interface FuzzyMatch<T> {
+  item: T;
+  match: { score: number; matches: Array<[number, number]> };
+}
+
+export abstract class FuzzySuggestModal<T> {
+  app: App;
+  placeholder = "";
+
+  constructor(app: App) {
+    this.app = app;
+  }
+
+  setPlaceholder(text: string): this {
+    this.placeholder = text;
+    return this;
+  }
+
+  open(): void {}
+  close(): void {}
+
+  abstract getItems(): T[];
+  abstract getItemText(item: T): string;
+  abstract onChooseItem(item: T, evt: MouseEvent | KeyboardEvent): void;
 }

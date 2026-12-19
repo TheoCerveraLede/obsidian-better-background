@@ -128,13 +128,18 @@ export function waitForMediaReady(
 
 export function computeEffectiveStyle(
   slot: Partial<WallpaperStyle> | null | undefined,
-  settings: BetterBackgroundSettings
+  settings: BetterBackgroundSettings,
+  styleOverrides?: Partial<WallpaperStyle>
 ): WallpaperStyle {
   const base: Partial<WallpaperStyle> = settings.useGlobalStyle
     ? settings.globalStyle
     : (slot ?? settings.globalStyle);
+  const opacity =
+    styleOverrides?.opacity !== undefined
+      ? styleOverrides.opacity
+      : (base.opacity ?? 18);
   return {
-    opacity: base.opacity ?? 18,
+    opacity,
     blurRadius: base.blurRadius ?? 0,
     brightness: base.brightness ?? 100,
     contrast: base.contrast ?? 100,

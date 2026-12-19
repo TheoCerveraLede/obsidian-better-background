@@ -363,3 +363,59 @@ body.is-mobile.better-bg-active .vertical-tab-content-container {
 .better-bg-muted-note {
   color: var(--text-muted);
 }
+
+.better-bg-override-badge {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.82em;
+  background-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.better-bg-rule-card {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-secondary);
+}
+
+.better-bg-rule-card .setting-item {
+  border-top: 1px solid var(--background-modifier-border);
+  padding: 8px 0;
+}
+
+.better-bg-rule-card .better-bg-rule-header {
+  border-top: none;
+  padding-top: 2px;
+}
+
+.better-bg-rule-status {
+  margin-top: 4px;
+  font-size: 0.84em;
+}
+
+.better-bg-rule-status.is-valid {
+  color: var(--text-success);
+}
+
+.better-bg-rule-status.is-missing {
+  color: var(--text-error);
+}
+
+.better-bg-suggest-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.better-bg-suggest-title {
+  font-weight: 500;
+}
+
+.better-bg-suggest-sub {
+  font-size: 0.82em;
+  color: var(--text-muted);
+}

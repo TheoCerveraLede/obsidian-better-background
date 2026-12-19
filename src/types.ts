@@ -47,6 +47,36 @@ export interface CustomVarEntry {
   attribute: string;
 }
 
+export interface NoteWallpaperRule {
+  id: string;
+  notePath: string;
+  wallpaperPath: string;
+  sourceType: SourceType;
+  mediaType: MediaType;
+  enabled: boolean;
+  opacity?: number;
+}
+
+export interface FolderWallpaperRule {
+  id: string;
+  folderPath: string;
+  includeSubfolders: boolean;
+  wallpaperPath: string;
+  sourceType: SourceType;
+  mediaType: MediaType;
+  enabled: boolean;
+  opacity?: number;
+}
+
+export interface ContextRulesSettings {
+  enableNoteRules: boolean;
+  noteRules: NoteWallpaperRule[];
+  enableFrontmatter: boolean;
+  frontmatterProperty: string;
+  enableFolderRules: boolean;
+  folderRules: FolderWallpaperRule[];
+}
+
 export interface AutoRotateSettings {
   sourceMode: AutoRotateSourceMode;
   vaultFolderPath: string;
@@ -118,4 +148,5 @@ export interface BetterBackgroundSettings {
   slots: WallpaperSlot[];
   currentWallpaper: WallpaperSlot;
   history: HistoryEntry[];
+  contextRules: ContextRulesSettings;
 }

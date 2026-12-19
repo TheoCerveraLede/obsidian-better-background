@@ -1,14 +1,26 @@
 // src/settingsTab.ts
-import { App, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
+import { App, Notice, Platform, PluginSettingTab, Setting, TFile } from "obsidian";
 import {
   DAYS_OF_WEEK,
   DEFAULT_SETTINGS,
   DEFAULT_WALLPAPER_STYLE,
   SCHEDULE_PREVIEW_OPTIONS,
   WALLPAPER_INTERVALS,
+  createFolderWallpaperRule,
+  createNoteWallpaperRule,
   createWallpaperSlot,
 } from "./constants";
+import {
+  getParentFolderPath,
+  normalizeFolderPath,
+  parseOptionalOpacity,
+} from "./contextRules";
 import type BetterLiveBackgroundPlugin from "./main";
+import {
+  FolderSuggestModal,
+  NoteSuggestModal,
+  VaultMediaSuggestModal,
+} from "./suggestModals";
 import {
   checkSlotExists,
   detectMediaType,
@@ -31,7 +43,7 @@ import type {
   WallpaperStyle,
 } from "./types";
 
-type SettingsTabId = "general" | "schedule" | "readability" | "history";
+type SettingsTabId = "general" | "schedule" | "rules" | "readability" | "history";
 
 interface SliderConfig {
   name: string;
@@ -129,6 +141,14 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
     statusInfo.createEl("br");
     statusInfo.createEl("span", { cls: "better-bg-muted-note", text: `Layer: ${modeLabel}` });
 
+    const activeOverride = this.plugin.getActiveContextMatch();
+    if (activeOverride) {
+      const overrideLabel = activeOverride.hideWallpaper
+        ? `Hidden by ${activeOverride.source} rule "${activeOverride.label}"`
+        : `Active override: ${activeOverride.source === "note" ? "Note" : "Folder"} "${activeOverride.label}"`;
+      statusInfo.createEl("div", { cls: "better-bg-override-badge", text: overrideLabel });
+    }
+
     const quickBtns = banner.createDiv({ cls: "better-bg-quick-btns" });
     const nextBtn = quickBtns.createEl("button", { text: "Next" });
     nextBtn.onclick = () => {
@@ -158,6 +178,7 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
     const tabs: Array<{ id: SettingsTabId; label: string }> = [
       { id: "general", label: "Appearance & Media" },
       { id: "schedule", label: "Rotation & Schedules" },
+      { id: "rules", label: "Notes & Folders" },
       { id: "readability", label: "Readability & Layers" },
       { id: "history", label: "History" },
     ];
@@ -178,6 +199,8 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
       this.renderGeneralTab(bodyContainer);
     } else if (this.activeTab === "schedule") {
       this.renderScheduleTab(bodyContainer);
+    } else if (this.activeTab === "rules") {
+      this.renderRulesTab(bodyContainer);
     } else if (this.activeTab === "readability") {
       this.renderReadabilityTab(bodyContainer);
     } else {
@@ -1203,6 +1226,541 @@ export class BetterBackgroundSettingTab extends PluginSettingTab {
           })
         );
       });
+    }
+  }
+
+  renderRulesTab(containerEl: HTMLElement): void {
+    const { settings } = this.plugin;
+    const rules = settings.contextRules;
+    const propName = (rules.frontmatterProperty || "background").trim() || "background";
+
+    const createStatusUpdater = (
+      card: HTMLElement,
+      getPath: () => string,
+      getSourceType: () => "vault" | "config",
+      getMediaType: () => string,
+      scopeLabel: string,
+      getNotePath?: () => string
+    ): { statusEl: HTMLElement; updateStatus: () => Promise<void> } => {
+      const statusEl = card.createEl("div", { cls: "better-bg-rule-status" });
+      const updateStatus = async (): Promise<void> => {
+        const notePath = getNotePath ? normalizeFolderPath(getNotePath()) : "";
+        let emptyNoteWarning = "";
+        if (notePath) {
+          const abstract = this.app.vault.getAbstractFileByPath(notePath);
+          if (abstract instanceof TFile && (abstract.stat?.size ?? 1) === 0) {
+            emptyNoteWarning =
+              " (Note file is empty — check if you meant a copy in a subfolder)";
+          }
+        }
+
+        const wp = getPath().trim();
+        if (!wp) {
+          statusEl.setText(`No wallpaper set yet.${emptyNoteWarning}`);
+          statusEl.className = "better-bg-rule-status better-bg-muted-note";
+          return;
+        }
+        const lower = wp.toLowerCase();
+        if (lower === "none" || lower === "off") {
+          statusEl.setText(`Valid: hides wallpaper on this ${scopeLabel}.${emptyNoteWarning}`);
+          statusEl.className = "better-bg-rule-status is-valid";
+          return;
+        }
+        const exists = await checkSlotExists(this.app, {
+          path: wp,
+          sourceType: getSourceType(),
+        });
+        if (exists) {
+          statusEl.setText(`Valid (${getMediaType()}): ${getBasename(wp)}${emptyNoteWarning}`);
+          statusEl.className = "better-bg-rule-status is-valid";
+        } else {
+          statusEl.setText(`File not found: ${wp}${emptyNoteWarning}`);
+          statusEl.className = "better-bg-rule-status is-missing";
+        }
+      };
+      return { statusEl, updateStatus };
+    };
+
+    // --- Section 1: Per-note rules (fuzzy search picker) ---
+    new Setting(containerEl).setName("Per-note wallpapers").setHeading();
+
+    const noteDesc =
+      !rules.enableNoteRules && rules.noteRules.length > 0
+        ? `Assign custom wallpapers to specific notes (${rules.noteRules.length} saved rule(s) — currently paused).`
+        : "Assign custom wallpapers to specific notes using fuzzy search. Per-note rules take priority over frontmatter, folder rules, and global rotation.";
+
+    new Setting(containerEl)
+      .setName("Enable per-note wallpapers")
+      .setDesc(noteDesc)
+      .addToggle((toggle) =>
+        toggle.setValue(rules.enableNoteRules).onChange(async (val) => {
+          rules.enableNoteRules = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshAllWindows("current");
+          this.display();
+        })
+      );
+
+    if (rules.enableNoteRules) {
+      new Setting(containerEl)
+        .setName("Note rules")
+        .setDesc("Search any note in your vault or add the currently open note.")
+        .addButton((btn) =>
+          btn.setButtonText("Use current note").onClick(async () => {
+            const activeFile = this.plugin.getActiveFileForWindow(window);
+            if (!activeFile) {
+              new Notice("Open a note first.");
+              return;
+            }
+            const norm = normalizeFolderPath(activeFile.path);
+            const existing = rules.noteRules.find(
+              (r) => normalizeFolderPath(r.notePath) === norm
+            );
+            if (existing) {
+              new Notice(`"${activeFile.basename}" already has a rule.`);
+              this.display();
+              return;
+            }
+            rules.noteRules.unshift(createNoteWallpaperRule({ notePath: activeFile.path }));
+            await this.plugin.saveSettings();
+            this.display();
+          })
+        )
+        .addButton((btn) =>
+          btn
+            .setButtonText("Select note & add rule")
+            .setCta()
+            .onClick(() => {
+              new NoteSuggestModal(this.app, (file) => {
+                void (async () => {
+                  const norm = normalizeFolderPath(file.path);
+                  const existing = rules.noteRules.find(
+                    (r) => normalizeFolderPath(r.notePath) === norm
+                  );
+                  if (existing) {
+                    new Notice(`"${file.basename}" already has a rule.`);
+                    this.display();
+                    return;
+                  }
+                  rules.noteRules.unshift(createNoteWallpaperRule({ notePath: file.path }));
+                  await this.plugin.saveSettings();
+                  this.display();
+                })();
+              }).open();
+            })
+        );
+
+      if (rules.noteRules.length === 0) {
+        containerEl.createEl("p", {
+          cls: "better-bg-muted-note",
+          text: 'No per-note rules yet. Click "Select note & add rule" to search and choose a note.',
+        });
+      } else {
+        rules.noteRules.forEach((rule, idx) => {
+          const card = containerEl.createDiv({ cls: "better-bg-rule-card" });
+          const noteLabel = getBasename(rule.notePath) || "(No note selected)";
+
+          const headerSetting = new Setting(card)
+            .setName(`Note: ${noteLabel}`)
+            .setDesc(rule.notePath || "Choose a note below")
+            .addToggle((toggle) =>
+              toggle
+                .setTooltip("Enable or disable this rule")
+                .setValue(rule.enabled)
+                .onChange(async (val) => {
+                  rule.enabled = val;
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            )
+            .addExtraButton((btn) =>
+              btn
+                .setIcon("trash")
+                .setTooltip("Delete note rule")
+                .onClick(async () => {
+                  rules.noteRules.splice(idx, 1);
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                  this.display();
+                })
+            );
+          headerSetting.settingEl.classList.add("better-bg-rule-header");
+
+          new Setting(card)
+            .setName("Target note")
+            .setDesc("Select or update the note for this wallpaper.")
+            .addText((txt) =>
+              txt
+                .setPlaceholder("Folder/My Note.md")
+                .setValue(rule.notePath)
+                .onChange(async (val) => {
+                  rule.notePath = normalizeFolderPath(val);
+                  headerSetting.setName(`Note: ${getBasename(rule.notePath) || "(No note selected)"}`);
+                  headerSetting.setDesc(rule.notePath || "Choose a note below");
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            )
+            .addButton((btn) =>
+              btn.setButtonText("Search note").onClick(() => {
+                new NoteSuggestModal(this.app, (file) => {
+                  void (async () => {
+                    rule.notePath = file.path;
+                    await this.plugin.saveSettings();
+                    await this.plugin.refreshAllWindows("current");
+                    this.display();
+                  })();
+                }).open();
+              })
+            );
+
+          const { statusEl, updateStatus } = createStatusUpdater(
+            card,
+            () => rule.wallpaperPath,
+            () => rule.sourceType,
+            () => rule.mediaType,
+            "note",
+            () => rule.notePath
+          );
+
+          new Setting(card)
+            .setName("Wallpaper")
+            .setDesc('Pick from vault, import an external file, or set "none" to hide.')
+            .addText((txt) =>
+              txt
+                .setPlaceholder("Assets/bg.jpg or none")
+                .setValue(rule.wallpaperPath)
+                .onChange(async (val) => {
+                  const cleaned = val.trim();
+                  rule.wallpaperPath = cleaned;
+                  rule.sourceType = cleaned.startsWith("plugins/") ? "config" : "vault";
+                  rule.mediaType = detectMediaType(cleaned);
+                  await this.plugin.saveSettings();
+                  await updateStatus();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            )
+            .addButton((btn) =>
+              btn.setButtonText("Pick from vault").onClick(() => {
+                new VaultMediaSuggestModal(this.app, (mediaFile) => {
+                  void (async () => {
+                    rule.wallpaperPath = mediaFile.path;
+                    rule.sourceType = "vault";
+                    rule.mediaType = detectMediaType(mediaFile.path);
+                    await this.plugin.saveSettings();
+                    await this.plugin.refreshAllWindows("current");
+                    this.display();
+                  })();
+                }).open();
+              })
+            )
+            .addButton((btn) =>
+              btn.setButtonText("Import file").onClick(async (evt) => {
+                const target = evt.currentTarget as HTMLElement | null;
+                const doc = target?.ownerDocument ?? document;
+                const file = await pickSingleExternalFile(doc);
+                if (!file) return;
+                const imported = await importExternalFileToPlugin(this.plugin, file, "notes");
+                if (!imported) return;
+                rule.wallpaperPath = imported.path;
+                rule.sourceType = imported.sourceType;
+                rule.mediaType = imported.mediaType;
+                await this.plugin.saveSettings();
+                await this.plugin.refreshAllWindows("current");
+                this.display();
+              })
+            )
+            .addButton((btn) =>
+              btn.setButtonText('Hide ("none")').onClick(async () => {
+                rule.wallpaperPath = "none";
+                rule.sourceType = "vault";
+                rule.mediaType = "image";
+                await this.plugin.saveSettings();
+                await this.plugin.refreshAllWindows("current");
+                this.display();
+              })
+            );
+
+          new Setting(card)
+            .setName("Opacity override (%)")
+            .setDesc("Optional (0-100). Leave blank to use the global opacity.")
+            .addText((txt) =>
+              txt
+                .setPlaceholder("Global")
+                .setValue(rule.opacity !== undefined ? String(rule.opacity) : "")
+                .onChange(async (val) => {
+                  rule.opacity = parseOptionalOpacity(val);
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            );
+
+          card.appendChild(statusEl);
+          void updateStatus();
+        });
+      }
+    }
+
+    // --- Section 2: Per-folder rules (fuzzy search picker) ---
+    new Setting(containerEl).setName("Per-folder wallpapers").setHeading();
+
+    const folderDesc =
+      !rules.enableFolderRules && rules.folderRules.length > 0
+        ? `Automatically switch wallpapers by folder (${rules.folderRules.length} saved rule(s) — currently paused).`
+        : "Automatically switch wallpapers based on the active note's folder. The deepest matching folder rule wins.";
+
+    new Setting(containerEl)
+      .setName("Enable per-folder wallpapers")
+      .setDesc(folderDesc)
+      .addToggle((toggle) =>
+        toggle.setValue(rules.enableFolderRules).onChange(async (val) => {
+          rules.enableFolderRules = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshAllWindows("current");
+          this.display();
+        })
+      );
+
+    if (rules.enableFolderRules) {
+      new Setting(containerEl)
+        .setName("Folder rules")
+        .setDesc('Search any folder in your vault or add the current note\'s folder. Set wallpaper to "none" to hide.')
+        .addButton((btn) =>
+          btn.setButtonText("Use current folder").onClick(async () => {
+            const activeFile = this.plugin.getActiveFileForWindow(window);
+            if (!activeFile) {
+              new Notice("Open a note first.");
+              return;
+            }
+            const normalized = getParentFolderPath(activeFile.path);
+            const existing = rules.folderRules.find(
+              (r) => normalizeFolderPath(r.folderPath) === normalized
+            );
+            if (existing) {
+              new Notice(`Folder "${normalized || "/"}" already has a rule.`);
+              this.display();
+              return;
+            }
+            rules.folderRules.unshift(createFolderWallpaperRule({ folderPath: normalized }));
+            await this.plugin.saveSettings();
+            this.display();
+          })
+        )
+        .addButton((btn) =>
+          btn
+            .setButtonText("Select folder & add rule")
+            .setCta()
+            .onClick(() => {
+              new FolderSuggestModal(this.app, (folder) => {
+                void (async () => {
+                  const normalized = folder.path === "/" ? "" : normalizeFolderPath(folder.path);
+                  const existing = rules.folderRules.find(
+                    (r) => normalizeFolderPath(r.folderPath) === normalized
+                  );
+                  if (existing) {
+                    new Notice(`Folder "${normalized || "/"}" already has a rule.`);
+                    this.display();
+                    return;
+                  }
+                  rules.folderRules.unshift(createFolderWallpaperRule({ folderPath: normalized }));
+                  await this.plugin.saveSettings();
+                  this.display();
+                })();
+              }).open();
+            })
+        );
+
+      if (rules.folderRules.length === 0) {
+        containerEl.createEl("p", {
+          cls: "better-bg-muted-note",
+          text: 'No folder rules yet. Click "Select folder & add rule" or run "Set wallpaper for current note\'s folder".',
+        });
+      } else {
+        rules.folderRules.forEach((rule, idx) => {
+          const card = containerEl.createDiv({ cls: "better-bg-rule-card" });
+
+          const headerSetting = new Setting(card)
+            .setName(`Folder: ${normalizeFolderPath(rule.folderPath) || "/ (vault root)"}`)
+            .addToggle((toggle) =>
+              toggle
+                .setTooltip("Enable or disable this rule")
+                .setValue(rule.enabled)
+                .onChange(async (val) => {
+                  rule.enabled = val;
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            )
+            .addExtraButton((btn) =>
+              btn
+                .setIcon("trash")
+                .setTooltip("Delete folder rule")
+                .onClick(async () => {
+                  rules.folderRules.splice(idx, 1);
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                  this.display();
+                })
+            );
+          headerSetting.settingEl.classList.add("better-bg-rule-header");
+
+          new Setting(card)
+            .setName("Folder path")
+            .setDesc("Select or update the vault folder.")
+            .addText((txt) =>
+              txt
+                .setPlaceholder("Projects/Work")
+                .setValue(rule.folderPath)
+                .onChange(async (val) => {
+                  rule.folderPath = normalizeFolderPath(val);
+                  headerSetting.setName(`Folder: ${rule.folderPath || "/ (vault root)"}`);
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            )
+            .addButton((btn) =>
+              btn.setButtonText("Search folder").onClick(() => {
+                new FolderSuggestModal(this.app, (folder) => {
+                  void (async () => {
+                    rule.folderPath = folder.path === "/" ? "" : normalizeFolderPath(folder.path);
+                    await this.plugin.saveSettings();
+                    await this.plugin.refreshAllWindows("current");
+                    this.display();
+                  })();
+                }).open();
+              })
+            );
+
+          const { statusEl, updateStatus } = createStatusUpdater(
+            card,
+            () => rule.wallpaperPath,
+            () => rule.sourceType,
+            () => rule.mediaType,
+            "folder"
+          );
+
+          new Setting(card)
+            .setName("Wallpaper")
+            .setDesc('Pick from vault, import an external file, or set "none" to hide.')
+            .addText((txt) =>
+              txt
+                .setPlaceholder("Assets/bg.jpg or none")
+                .setValue(rule.wallpaperPath)
+                .onChange(async (val) => {
+                  const cleaned = val.trim();
+                  rule.wallpaperPath = cleaned;
+                  rule.sourceType = cleaned.startsWith("plugins/") ? "config" : "vault";
+                  rule.mediaType = detectMediaType(cleaned);
+                  await this.plugin.saveSettings();
+                  await updateStatus();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            )
+            .addButton((btn) =>
+              btn.setButtonText("Pick from vault").onClick(() => {
+                new VaultMediaSuggestModal(this.app, (mediaFile) => {
+                  void (async () => {
+                    rule.wallpaperPath = mediaFile.path;
+                    rule.sourceType = "vault";
+                    rule.mediaType = detectMediaType(mediaFile.path);
+                    await this.plugin.saveSettings();
+                    await this.plugin.refreshAllWindows("current");
+                    this.display();
+                  })();
+                }).open();
+              })
+            )
+            .addButton((btn) =>
+              btn.setButtonText("Import file").onClick(async (evt) => {
+                const target = evt.currentTarget as HTMLElement | null;
+                const doc = target?.ownerDocument ?? document;
+                const file = await pickSingleExternalFile(doc);
+                if (!file) return;
+                const imported = await importExternalFileToPlugin(this.plugin, file, "folders");
+                if (!imported) return;
+                rule.wallpaperPath = imported.path;
+                rule.sourceType = imported.sourceType;
+                rule.mediaType = imported.mediaType;
+                await this.plugin.saveSettings();
+                await this.plugin.refreshAllWindows("current");
+                this.display();
+              })
+            )
+            .addButton((btn) =>
+              btn.setButtonText('Hide ("none")').onClick(async () => {
+                rule.wallpaperPath = "none";
+                rule.sourceType = "vault";
+                rule.mediaType = "image";
+                await this.plugin.saveSettings();
+                await this.plugin.refreshAllWindows("current");
+                this.display();
+              })
+            );
+
+          new Setting(card)
+            .setName("Include subfolders")
+            .setDesc("Apply this wallpaper to nested subfolders unless a deeper rule matches.")
+            .addToggle((toggle) =>
+              toggle.setValue(rule.includeSubfolders).onChange(async (val) => {
+                rule.includeSubfolders = val;
+                await this.plugin.saveSettings();
+                await this.plugin.refreshAllWindows("current");
+              })
+            );
+
+          new Setting(card)
+            .setName("Opacity override (%)")
+            .setDesc("Optional (0-100). Leave blank to use the global opacity.")
+            .addText((txt) =>
+              txt
+                .setPlaceholder("Global")
+                .setValue(rule.opacity !== undefined ? String(rule.opacity) : "")
+                .onChange(async (val) => {
+                  rule.opacity = parseOptionalOpacity(val);
+                  await this.plugin.saveSettings();
+                  await this.plugin.refreshAllWindows("current");
+                })
+            );
+
+          card.appendChild(statusEl);
+          void updateStatus();
+        });
+      }
+    }
+
+    // --- Section 3: Advanced YAML frontmatter overrides ---
+    new Setting(containerEl).setName("YAML frontmatter overrides (Advanced)").setHeading();
+
+    new Setting(containerEl)
+      .setName("Enable YAML frontmatter overrides")
+      .setDesc(
+        `Allow notes to specify "${propName}:" directly in YAML frontmatter (supports paths, wikilinks, or "none").`
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(rules.enableFrontmatter).onChange(async (val) => {
+          rules.enableFrontmatter = val;
+          await this.plugin.saveSettings();
+          await this.plugin.refreshAllWindows("current");
+          this.display();
+        })
+      );
+
+    if (rules.enableFrontmatter) {
+      new Setting(containerEl)
+        .setName("Frontmatter property")
+        .setDesc(
+          `Supports vault paths (Assets/bg.jpg), wikilinks ([[bg.jpg]]), or "none" to hide. Optional "${propName}-opacity: 0-100" overrides opacity.`
+        )
+        .addText((txt) =>
+          txt
+            .setPlaceholder("background")
+            .setValue(rules.frontmatterProperty)
+            .onChange(async (val) => {
+              rules.frontmatterProperty = val.trim() || "background";
+              await this.plugin.saveSettings();
+              await this.plugin.refreshAllWindows("current");
+            })
+        );
     }
   }
 
