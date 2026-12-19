@@ -322,6 +322,7 @@ test("wallpaperDom: disabling wallpaper cancels in-flight mount and pauses video
     const container = win.document.getElementById("better-bg-container");
     assert.ok(container);
     assert.equal(container.classList.contains("better-bg-hidden"), true);
+    assert.equal(container.cssStyles.opacity, "0");
     assert.equal(vid.paused, true);
     assert.equal(nextImg.isConnected, false);
   } finally {

@@ -143,7 +143,7 @@ export function createFolderWallpaperRule(
 }
 
 export const DEFAULT_SETTINGS: BetterBackgroundSettings = {
-  version: "1.1.0",
+  version: "1.1.1",
   enabled: true,
   showRibbonIcon: true,
   renderMode: "behind-content",

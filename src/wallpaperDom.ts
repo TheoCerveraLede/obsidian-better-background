@@ -428,6 +428,7 @@ export async function mountOrCrossfadeMedia(
     const existing = doc.getElementById(CONTAINER_ID);
     if (existing) {
       existing.classList.add("better-bg-hidden");
+      existing.setCssStyles({ opacity: "0" });
       const videos = Array.from(existing.querySelectorAll<HTMLVideoElement>("video.better-bg-media"));
       for (const video of videos) {
         video.pause();

@@ -1,49 +1,62 @@
 # Better Live Background
 
-Render dynamic wallpapers (PNG, JPG, WebP, AVIF, animated GIFs, and MP4/WebM videos) cleanly **behind** your Obsidian notes, PDFs, and embedded images — with auto-rotation, schedules, blend modes, and readability controls.
+Render **animated and static wallpapers** (PNG, JPG, WebP, AVIF, animated GIFs, and MP4/WebM videos) cleanly **behind** your Obsidian notes, PDFs, and embedded images — with true `z-index: 0` layering, automatic per-note & per-folder rules, schedules, and readability controls.
+
+---
 
 ## Showcase
 
-### 1. Midnight Study — Crisp Text & 100% Solid White PDF Protection
-Embedded PDFs and code blocks stay completely opaque and readable while the wallpaper renders cleanly behind your notes.
+### Live Animated Wallpapers & 100% Solid PDF Protection
+Play looping GIFs or videos behind your workspace while keeping embedded PDFs, code blocks, and tables razor-sharp and completely opaque.
 
-![Midnight Study with Solid PDF Protection](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/midnight-study-pdf.png)
+![Live animated wallpaper behind split Markdown and solid white PDF](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/hero-live-rain-pdf.gif)
 
-### 2. Aurora Glass — Frosted Glass Card & Translucent Sidebars
-Bring vivid wallpapers across the entire workspace (including the file explorer sidebar) while keeping tables, callouts, and code effortless to read inside a frosted glass card.
+### Automatic Per-Note & Per-Folder Wallpapers *(Optional, v1.1.0+)*
+Switch atmospheres automatically as you move between subjects or projects — and use `"none"` on dense notes to fade the background out cleanly without disabling the plugin.
 
-![Aurora Glass Card and Translucent Sidebars](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/aurora-glass.png)
+![Automatic per-folder crossfade and per-note hide mode](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/per-folder-switching.gif)
 
-### 3. Botanical Light — Clean Paper Light Mode
-Works seamlessly with Light themes too — subtle edge artwork frames your writing without sacrificing contrast.
+### 4 Readability Modes — Side by Side
+Choose the exact balance of immersion and contrast for any wallpaper: **Transparent (None)**, **Subtle Text Halo**, **Soft Pane Tint**, or **Frosted Glass Card**.
 
-![Botanical Light Mode](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/botanical-light.png)
+![2x2 comparison of the four readability modes](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/readability-modes-2x2.png)
+
+### Effortless Rule Management with Fuzzy Search
+Enable per-note or per-folder overrides only when you want them (off by default). Pick notes, folders, and vault media with built-in fuzzy search — or add the currently open note in one click.
+
+![Notes & Folders settings tab](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/live-settings-fuzzy.png)
+
+### Designed for Light Mode Too
+Frame both the translucent sidebar and right margin with airy artwork while keeping primary typography crisp over a warm paper canvas.
+
+![Botanical editorial light mode](https://raw.githubusercontent.com/TheoCerveraLede/obsidian-better-background/main/docs/screenshots/light-mode-editorial.png)
+
+---
 
 ## Recommended Presets
 
 | Preset | Theme | Render Mode | Opacity / Blur | Readability Mode | Sidebars & Media |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Midnight Study** | Dark | Behind content | `38%` / `0px` | Subtle text halo | Solid PDFs & embeds (`ON`), Translucent sidebars (`OFF`) |
-| **Aurora Glass** | Dark | Behind content | `54%` / `2px` | Frosted glass card (`64%` opacity, `10px` blur) | Translucent sidebars (`ON`, `34%` opacity, `8px` blur) |
-| **Botanical Light** | Light | Behind content | `65%` / `0px` | None | Solid PDFs & embeds (`ON`), Translucent sidebars (`ON`, `42%` opacity, `6px` blur) |
+| **Cyberpunk Study (Live)** | Dark | Behind content | `58%` / `0px` | Subtle text halo | Solid PDFs (`ON`), Translucent sidebars (`ON`, `36%` / `6px`) |
+| **Cosmic Glass** | Dark | Behind content | `64%` / `0px` | Frosted glass card (`64%` / `10px`) | Solid PDFs (`ON`), Translucent sidebars (`ON`, `36%` / `6px`) |
+| **Botanical Editorial** | Light | Behind content | `82%` / `0px` | None | Solid PDFs (`ON`), Translucent sidebars (`ON`, `36%` / `4px`) |
 
-## Why Better Live Background?
+---
 
-Traditional background plugins often render the wallpaper *on top* of your workspace (`z-index > 0`) or override `--background-primary` globally, which washes out text, bleeds over embedded PDF pages, and breaks menus/popovers.
+## Key Features
 
-**Better Live Background** solves this cleanly:
-1. **True Background Layering (`z-index: 0`)**: Places the wallpaper behind `.app-container` (`z-index: 1`) and scopes transparency strictly to note viewports — leaving menus, popovers, tables, and modals intact.
-2. **PDF & Embedded Media Protection**: Keep PDF pages, embedded images, and code blocks 100% solid and crisp on top of your wallpaper, or optionally make them translucent with a dedicated opacity slider.
-3. **Unlocked Opacity & Readability Modes**: Full `0% – 100%` opacity control in all modes, plus **Subtle text halo**, **Frosted glass card**, **Soft pane tint**, **Translucent sidebars**, and **Blend modes** (`lighten`, `screen`, `soft-light`).
-4. **Direct Vault Folder Support & RGBA Preservation**: Point auto-rotation directly at a folder in your Vault (e.g. `Assets/Backgrounds`) without duplicating files or crushing transparent PNGs into JPEGs.
-5. **Flexible Scheduling**:
-   - **Auto-rotate** (sequential or shuffled, timed interval and/or on note open)
-   - **Day & Night** schedule
-   - **Weekly** (Monday–Sunday) schedule
-   - **Static** single wallpaper
-6. **Per-Note & Per-Folder Wallpapers** *(Optional, disabled by default)*:
-   - Assign dedicated wallpapers (or `"none"` to hide) to specific notes or folders using built-in fuzzy search pickers for notes, folders, and vault media.
-   - Optional per-rule opacity override, automatic path updates when renaming files or folders, and optional YAML frontmatter overrides (`background` / `background-opacity`).
+1. **True Background Layering (`z-index: 0`)**: Renders the wallpaper behind `.app-container` (`z-index: 1`) instead of washing out text or breaking menus, popovers, and modals.
+2. **PDF & Embedded Media Protection**: Keep PDFs, images, tables, and code blocks 100% solid, or switch to translucent embeds with a dedicated opacity slider.
+3. **Full Style & Readability Control**: `0%–100%` opacity, blur, brightness, contrast, saturation, blend modes (`lighten`, `screen`, `soft-light`), translucent sidebars, and live translucent settings modal.
+4. **Per-Note & Per-Folder Rules *(Opt-in, disabled by default)***:
+   - Fuzzy search pickers for notes, folders, and vault media (`Pick from vault`), plus one-click **Use current note** / **Use current folder**.
+   - Deepest-folder specificity, optional per-rule opacity, `"none"` distraction-free hide mode, automatic path updates on rename, and optional YAML frontmatter (`background` / `background-opacity`).
+5. **Flexible Scheduling & Reliability**:
+   - **Auto-rotate** (sequential or shuffled, timed interval and/or on note open), **Day & Night**, **Weekly**, or **Static**.
+   - Smart hidden-window deferral and automatic visibility/focus recovery so backgrounds never vanish after long idle sessions.
+6. **Direct Vault Folder Support & RGBA Preservation**: Point rotation directly at any vault folder without duplicating files or crushing transparent PNGs into JPEGs.
+
+---
 
 ## Installation
 
@@ -61,6 +74,7 @@ Traditional background plugins often render the wallpaper *on top* of your works
 
 ```bash
 npm install
+npm test
 npm run build
 ```
 
